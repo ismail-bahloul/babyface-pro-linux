@@ -27,26 +27,14 @@
 
 #include "babyfacepro.h"
 
-/* The flag-cycle counter, its writer and the per-block crosspoint
- * "cross" register clear are crosspoint/mixer-only, so they live here
- * rather than in the core driver file.
+/* The per-block crosspoint "cross" register clear is crosspoint/mixer-only,
+ * so it lives here rather than in the core driver file.
+ *
+ * The two high bits of wIndex in a 0x12 write are the two lowest bits of
+ * an 18-bit gain, wValue holding the rest (gain >> 2), as
+ * snd_bbfpro_vol_update() splits it for this unit in class-compliant mode.
+ * Every write here carries a 16-bit level and leaves them at 0.
  */
-
-/* The transaction-flag counter cycle on 16-bit writes. */
-const u16 bf_flag_cycle[4] = { 0xc000, 0x4000, 0x8000, 0x0000 };
-
-/* Write with the per-transaction flag-cycle word OR'd into idx.  The
- * device wants the flag word (0xc000/0x4000/0x8000/0x0000, rotating)
- * set on every 0x12/0x1a write; this is the hot path for the mixer
- * puts, so it is factored out.
- */
-int bf_vendor_write_cycle(struct snd_usb_babyface *chip, u8 req, u16 val, u16 idx)
-{
-	u16 flag = bf_flag_cycle[chip->flag_cnt];
-
-	chip->flag_cnt = (chip->flag_cnt + 1) & 3;
-	return bf_vendor_write(chip, req, val, idx | flag);
-}
 
 /* The 0x16 cold-init clear covers only 0x00-0x3D - the "cross"
  * registers of a block (L-reg odd / R-reg even of the stereo
@@ -60,16 +48,16 @@ int bf_crosspoint_clear_cross(struct snd_usb_babyface *chip,
 	int ret, k;
 
 	for (k = BF_CROSS_L_FIRST; k <= BF_CROSS_L_LAST; k += 2) {
-		ret = bf_vendor_write_cycle(chip, BF_REQ_CROSSPOINT, 0x0000,
-					    BF_REG_XPOINT_BASE_L +
-					    BF_REG_XPOINT_STRIDE * pair + k);
+		ret = bf_vendor_write(chip, BF_REQ_CROSSPOINT, 0x0000,
+				      BF_REG_XPOINT_BASE_L +
+				      BF_REG_XPOINT_STRIDE * pair + k);
 		if (ret < 0)
 			return ret;
 	}
 	for (k = BF_CROSS_R_FIRST; k <= BF_CROSS_R_LAST; k += 2) {
-		ret = bf_vendor_write_cycle(chip, BF_REQ_CROSSPOINT, 0x0000,
-					    BF_REG_XPOINT_BASE_R +
-					    BF_REG_XPOINT_STRIDE * pair + k);
+		ret = bf_vendor_write(chip, BF_REQ_CROSSPOINT, 0x0000,
+				      BF_REG_XPOINT_BASE_R +
+				      BF_REG_XPOINT_STRIDE * pair + k);
 		if (ret < 0)
 			return ret;
 	}
@@ -189,7 +177,6 @@ u16 bf_master_reg16(unsigned int step)
 int babyface_write_default_mixer(struct snd_usb_babyface *chip)
 {
 	int out, src, ret;
-	u16 flag;
 	u16 level;
 
 	/* Output masters: the two analog outputs at -20 dB, the four
@@ -209,14 +196,12 @@ int babyface_write_default_mixer(struct snd_usb_babyface *chip)
 				      BF_REG_MASTER_8 + 2 * out + 1);
 		if (ret < 0)
 			return ret;
-		flag = bf_flag_cycle[chip->flag_cnt];
-		chip->flag_cnt = (chip->flag_cnt + 1) & 3;
 		ret = bf_vendor_write(chip, BF_REQ_CROSSPOINT, gain16,
-				      (BF_REG_MASTER_16 + 2 * out) | flag);
+				      BF_REG_MASTER_16 + 2 * out);
 		if (ret < 0)
 			return ret;
 		ret = bf_vendor_write(chip, BF_REQ_CROSSPOINT, gain16,
-				      (BF_REG_MASTER_16 + 2 * out + 1) | flag);
+				      BF_REG_MASTER_16 + 2 * out + 1);
 		if (ret < 0)
 			return ret;
 		chip->master[out][0] = analog ? BF_MASTER_STEP_MINUS20 :
@@ -273,7 +258,6 @@ int babyface_write_default_mixer(struct snd_usb_babyface *chip)
 int bf_apply_masters(struct snd_usb_babyface *chip)
 {
 	int out, ret;
-	u16 flag;
 
 	for (out = 0; out < 6; out++) {
 		u16 l = chip->muted[out] ? 0 : chip->master[out][0];
@@ -289,14 +273,12 @@ int bf_apply_masters(struct snd_usb_babyface *chip)
 				      BF_REG_MASTER_8 + 2 * out + 1);
 		if (ret < 0)
 			return ret;
-		flag = bf_flag_cycle[chip->flag_cnt];
-		chip->flag_cnt = (chip->flag_cnt + 1) & 3;
 		ret = bf_vendor_write(chip, BF_REQ_CROSSPOINT, bf_master_reg16(l),
-				      (BF_REG_MASTER_16 + 2 * out) | flag);
+				      BF_REG_MASTER_16 + 2 * out);
 		if (ret < 0)
 			return ret;
 		ret = bf_vendor_write(chip, BF_REQ_CROSSPOINT, bf_master_reg16(r),
-				      (BF_REG_MASTER_16 + 2 * out + 1) | flag);
+				      BF_REG_MASTER_16 + 2 * out + 1);
 		if (ret < 0)
 			return ret;
 	}
@@ -372,7 +354,7 @@ static int bf_master_put(struct snd_kcontrol *kctl,
 	long nl = ucontrol->value.integer.value[0];
 	long nr = ucontrol->value.integer.value[1];
 	bool muted;
-	u16 dim, l, r, flag;
+	u16 dim, l, r;
 	int ret = 0;
 
 	/* Reject anything outside the declared range, so the registers and
@@ -392,8 +374,6 @@ static int bf_master_put(struct snd_kcontrol *kctl,
 
 	muted = chip->muted[out];
 	dim = (out == 1 && chip->dim) ? chip->dim_steps : 0;
-	flag = bf_flag_cycle[chip->flag_cnt];
-	chip->flag_cnt = (chip->flag_cnt + 1) & 3;
 
 	/* Both registers, as TotalMix writes them: the 8-bit is the analog
 	 * level, the 16-bit the digital one.
@@ -408,12 +388,12 @@ static int bf_master_put(struct snd_kcontrol *kctl,
 		return ret;
 	ret = bf_vendor_write(chip, BF_REQ_CROSSPOINT,
 			      bf_out_reg16(muted, dim, l),
-			      (BF_REG_MASTER_16 + 2 * out) | flag);
+			      BF_REG_MASTER_16 + 2 * out);
 	if (ret < 0)
 		return ret;
 	ret = bf_vendor_write(chip, BF_REQ_CROSSPOINT,
 			      bf_out_reg16(muted, dim, r),
-			      (BF_REG_MASTER_16 + 2 * out + 1) | flag);
+			      BF_REG_MASTER_16 + 2 * out + 1);
 	if (ret < 0)
 		return ret;
 
@@ -459,7 +439,6 @@ static int bf_mute_put(struct snd_kcontrol *kctl,
 	int out = bf_master_out[kctl->private_value];
 	bool muted = !ucontrol->value.integer.value[0];
 	u16 dim;
-	u16 flag;
 	int ret = 0;
 
 	guard(mutex)(&chip->mutex);
@@ -467,8 +446,6 @@ static int bf_mute_put(struct snd_kcontrol *kctl,
 		return 0;
 
 	dim = (out == 1 && chip->dim) ? chip->dim_steps : 0;
-	flag = bf_flag_cycle[chip->flag_cnt];
-	chip->flag_cnt = (chip->flag_cnt + 1) & 3;
 
 	/* TotalMix keeps the pre-mute fader value host-side, so unmute
 	 * restores it; mute is the 8-bit mute code and a zero 16-bit.
@@ -485,12 +462,12 @@ static int bf_mute_put(struct snd_kcontrol *kctl,
 		return ret;
 	ret = bf_vendor_write(chip, BF_REQ_CROSSPOINT,
 			      bf_out_reg16(muted, dim, chip->master[out][0]),
-			      (BF_REG_MASTER_16 + 2 * out) | flag);
+			      BF_REG_MASTER_16 + 2 * out);
 	if (ret < 0)
 		return ret;
 	ret = bf_vendor_write(chip, BF_REQ_CROSSPOINT,
 			      bf_out_reg16(muted, dim, chip->master[out][1]),
-			      (BF_REG_MASTER_16 + 2 * out + 1) | flag);
+			      BF_REG_MASTER_16 + 2 * out + 1);
 	if (ret < 0)
 		return ret;
 	chip->muted[out] = muted;
@@ -592,22 +569,17 @@ static int bf_xpoint_wire(struct snd_usb_babyface *chip, int out, int src,
 	const struct bf_source *s = &bf_sources[src];
 	u16 base_l = BF_REG_XPOINT_BASE_L + BF_REG_XPOINT_STRIDE * out;
 	u16 base_r = BF_REG_XPOINT_BASE_R + BF_REG_XPOINT_STRIDE * out;
-	u16 flag = 0;
 	int w, ret;
 
-	if (out) {
-		flag = bf_flag_cycle[chip->flag_cnt];
-		chip->flag_cnt = (chip->flag_cnt + 1) & 3;
-	}
 	if (src < BF_SRC_STEREO) {
 		ret = bf_vendor_write(chip, BF_REQ_CROSSPOINT,
 				      bf_mono_cell(chip, out, src, l, true),
-				      (base_l + s->idx_l) | flag);
+				      base_l + s->idx_l);
 		if (ret < 0)
 			return ret;
 		return bf_vendor_write(chip, BF_REQ_CROSSPOINT,
 				       bf_mono_cell(chip, out, src, r, false),
-				       (base_r + s->idx_r) | flag);
+				       base_r + s->idx_r);
 	}
 
 	/* A stereo source's width, as TotalMix FX writes it: each output
@@ -617,19 +589,19 @@ static int bf_xpoint_wire(struct snd_usb_babyface *chip, int out, int src,
 	 */
 	w = (chip->main_mono && out == BF_OUT_MAIN) ? 0 : chip->xwidth[src];
 	ret = bf_vendor_write(chip, BF_REQ_CROSSPOINT, bf_width_part(l, w),
-			      (base_l + s->idx_l) | flag);
+			      base_l + s->idx_l);
 	if (ret < 0)
 		return ret;
 	ret = bf_vendor_write(chip, BF_REQ_CROSSPOINT, bf_width_part(r, -w),
-			      (base_r + s->idx_l) | flag);
+			      base_r + s->idx_l);
 	if (ret < 0)
 		return ret;
 	ret = bf_vendor_write(chip, BF_REQ_CROSSPOINT, bf_width_part(l, -w),
-			      (base_l + s->idx_r) | flag);
+			      base_l + s->idx_r);
 	if (ret < 0)
 		return ret;
 	return bf_vendor_write(chip, BF_REQ_CROSSPOINT, bf_width_part(r, w),
-			       (base_r + s->idx_r) | flag);
+			       base_r + s->idx_r);
 }
 
 /* The output pair whose submix Main (PH3/4) plays: its own, or the one
@@ -2040,7 +2012,7 @@ int bf_dim_apply(struct snd_usb_babyface *chip, bool on)
 {
 	bool old = chip->dim;
 	bool muted = chip->muted[1];
-	u16 step_l, step_r, flag;
+	u16 step_l, step_r;
 	int ret;
 
 	lockdep_assert_held(&chip->mutex);
@@ -2051,8 +2023,6 @@ int bf_dim_apply(struct snd_usb_babyface *chip, bool on)
 	chip->dim = on;
 	step_l = on ? chip->master[1][0] : chip->dim_saved[0];
 	step_r = on ? chip->master[1][1] : chip->dim_saved[1];
-	flag = bf_flag_cycle[chip->flag_cnt];
-	chip->flag_cnt = (chip->flag_cnt + 1) & 3;
 	ret = bf_vendor_write(chip, BF_REQ_GAIN,
 			      bf_out_reg8(muted, on ? chip->dim_steps : 0, step_l),
 			      BF_REG_MASTER_8 + 2 * 1);
@@ -2065,12 +2035,12 @@ int bf_dim_apply(struct snd_usb_babyface *chip, bool on)
 		goto out;
 	ret = bf_vendor_write(chip, BF_REQ_CROSSPOINT,
 			      bf_out_reg16(muted, on ? chip->dim_steps : 0, step_l),
-			      (BF_REG_MASTER_16 + 2 * 1) | flag);
+			      BF_REG_MASTER_16 + 2 * 1);
 	if (ret < 0)
 		goto out;
 	ret = bf_vendor_write(chip, BF_REQ_CROSSPOINT,
 			      bf_out_reg16(muted, on ? chip->dim_steps : 0, step_r),
-			      (BF_REG_MASTER_16 + 2 * 1 + 1) | flag);
+			      BF_REG_MASTER_16 + 2 * 1 + 1);
 	if (ret < 0)
 		goto out;
 	ret = bf_vendor_write(chip, BF_REQ_PREAMP,
@@ -2376,28 +2346,23 @@ static int bf_fxr_write(struct snd_usb_babyface *chip, int out, u16 v)
 {
 	u16 base_l = BF_REG_XPOINT_BASE_L + BF_REG_XPOINT_STRIDE * out;
 	u16 base_r = BF_REG_XPOINT_BASE_R + BF_REG_XPOINT_STRIDE * out;
-	u16 flag = 0;
 	int w = (chip->main_mono && out == BF_OUT_MAIN) ? 0 : BF_WIDTH_STEREO;
 	int ret;
 
-	if (out) {
-		flag = bf_flag_cycle[chip->flag_cnt];
-		chip->flag_cnt = (chip->flag_cnt + 1) & 3;
-	}
 	ret = bf_vendor_write(chip, BF_REQ_CROSSPOINT, bf_width_part(v, w),
-			      (base_l + BF_FXR_IDX_L) | flag);
+			      base_l + BF_FXR_IDX_L);
 	if (ret < 0)
 		return ret;
 	ret = bf_vendor_write(chip, BF_REQ_CROSSPOINT, bf_width_part(v, -w),
-			      (base_l + BF_FXR_IDX_R) | flag);
+			      base_l + BF_FXR_IDX_R);
 	if (ret < 0)
 		return ret;
 	ret = bf_vendor_write(chip, BF_REQ_CROSSPOINT, bf_width_part(v, -w),
-			      (base_r + BF_FXR_IDX_L) | flag);
+			      base_r + BF_FXR_IDX_L);
 	if (ret < 0)
 		return ret;
 	return bf_vendor_write(chip, BF_REQ_CROSSPOINT, bf_width_part(v, w),
-			       (base_r + BF_FXR_IDX_R) | flag);
+			       base_r + BF_FXR_IDX_R);
 }
 
 static int bf_fxr_info(struct snd_kcontrol *kctl,
@@ -2860,8 +2825,7 @@ static int bf_panel_mix_seed(struct snd_usb_babyface *chip)
  * chosen channel(s) of the IN-selected pair, into the OUT-selected
  * output's crosspoint block - the STANDARD map only (cap_mix.pcap /
  * cap_select2.pcap, no low-map mirror).  Mirrors the change into the
- * xpoint cache so the ALSA controls follow the wheel.  Takes the mutex
- * (the 0x12 writes cycle the transaction flag like the mixer puts).
+ * xpoint cache so the ALSA controls follow the wheel.  Takes the mutex.
  */
 static void bf_panel_mix_wheel(struct snd_usb_babyface *chip, int delta)
 {
@@ -2869,7 +2833,7 @@ static void bf_panel_mix_wheel(struct snd_usb_babyface *chip, int delta)
 	u8 targets[2];
 	int n = 0;
 	int db2;
-	u16 raw, flag;
+	u16 raw;
 	int i;
 
 	/* SELECT-chosen channel(s) of the IN pair (manual sec. 5.1: SELECT
@@ -2907,16 +2871,14 @@ static void bf_panel_mix_wheel(struct snd_usb_babyface *chip, int delta)
 					     chip->xpoint_kctl[out][targets[i]]);
 			continue;
 		}
-		flag = bf_flag_cycle[chip->flag_cnt];
-		chip->flag_cnt = (chip->flag_cnt + 1) & 3;
 		bf_vendor_write(chip, BF_REQ_CROSSPOINT,
 				bf_mono_cell(chip, out, targets[i], raw, true),
-				(BF_REG_XPOINT_BASE_L + BF_REG_XPOINT_STRIDE * out +
-				 s->idx_l) | flag);
+				BF_REG_XPOINT_BASE_L + BF_REG_XPOINT_STRIDE * out +
+				s->idx_l);
 		bf_vendor_write(chip, BF_REQ_CROSSPOINT,
 				bf_mono_cell(chip, out, targets[i], raw, false),
-				(BF_REG_XPOINT_BASE_R + BF_REG_XPOINT_STRIDE * out +
-				 s->idx_r) | flag);
+				BF_REG_XPOINT_BASE_R + BF_REG_XPOINT_STRIDE * out +
+				s->idx_r);
 		chip->xpoint[out][targets[i]][0] = raw;
 		chip->xpoint[out][targets[i]][1] = raw;
 		bf_panel_notify_kctl(chip, chip->xpoint_kctl[out][targets[i]]);
@@ -2953,27 +2915,24 @@ static void bf_panel_remute(struct snd_usb_babyface *chip, int out)
 			BF_REG_MASTER_8 + 2 * out + 1);
 }
 
-/* Write an output's L/R masters (8-bit companions + 16-bit with the
- * transaction flag) and mirror into the cache - used by the balance
- * wheel on an unmuted output.  Caller holds the mutex.
+/* Write an output's L/R masters (8-bit companions + 16-bit) and mirror
+ * into the cache - used by the balance wheel on an unmuted output.
+ * Caller holds the mutex.
  */
 static void bf_panel_write_master(struct snd_usb_babyface *chip, int out,
 				  u16 l, u16 r)
 {
 	bool muted = chip->muted[out];
 	u16 dim = (out == 1 && chip->dim) ? chip->dim_steps : 0;
-	u16 flag;
 
-	flag = bf_flag_cycle[chip->flag_cnt];
-	chip->flag_cnt = (chip->flag_cnt + 1) & 3;
 	bf_vendor_write(chip, BF_REQ_GAIN, bf_out_reg8(muted, dim, l),
 			BF_REG_MASTER_8 + 2 * out);
 	bf_vendor_write(chip, BF_REQ_GAIN, bf_out_reg8(muted, dim, r),
 			BF_REG_MASTER_8 + 2 * out + 1);
 	bf_vendor_write(chip, BF_REQ_CROSSPOINT, bf_out_reg16(muted, dim, l),
-			(BF_REG_MASTER_16 + 2 * out) | flag);
+			BF_REG_MASTER_16 + 2 * out);
 	bf_vendor_write(chip, BF_REQ_CROSSPOINT, bf_out_reg16(muted, dim, r),
-			(BF_REG_MASTER_16 + 2 * out + 1) | flag);
+			BF_REG_MASTER_16 + 2 * out + 1);
 	chip->master[out][0] = l;
 	chip->master[out][1] = r;
 	/* A Phones change while DIM is engaged re-bases the restore. */
@@ -3011,14 +2970,11 @@ static void bf_panel_out_wheel_write(struct snd_usb_babyface *chip, int out,
 {
 	bool muted = chip->muted[out];
 	u16 dim = (out == 1 && chip->dim) ? chip->dim_steps : 0;
-	u16 flag;
 
-	flag = bf_flag_cycle[chip->flag_cnt];
-	chip->flag_cnt = (chip->flag_cnt + 1) & 3;
 	bf_vendor_write(chip, BF_REQ_CROSSPOINT, bf_out_reg16(muted, dim, l),
-			(BF_REG_MASTER_16 + 2 * out) | flag);
+			BF_REG_MASTER_16 + 2 * out);
 	bf_vendor_write(chip, BF_REQ_CROSSPOINT, bf_out_reg16(muted, dim, r),
-			(BF_REG_MASTER_16 + 2 * out + 1) | flag);
+			BF_REG_MASTER_16 + 2 * out + 1);
 	chip->master[out][0] = l;
 	chip->master[out][1] = r;
 	/* A Phones change while DIM is engaged re-bases the restore. */
@@ -3190,7 +3146,6 @@ static void bf_panel_out_resync(struct snd_usb_babyface *chip)
 {
 	int out, ch;
 	int db[2];
-	u16 flag;
 
 	if (!chip->panel_out_resync ||
 	    ktime_ms_delta(ktime_get(), chip->panel_out_wheel_t) <
@@ -3210,8 +3165,6 @@ static void bf_panel_out_resync(struct snd_usb_babyface *chip)
 	if (!chip->muted[out]) {
 		u16 dim = (out == 1 && chip->dim) ? chip->dim_steps : 0;
 
-		flag = bf_flag_cycle[chip->flag_cnt];
-		chip->flag_cnt = (chip->flag_cnt + 1) & 3;
 		bf_vendor_write(chip, BF_REQ_GAIN,
 				bf_out_reg8(false, dim, chip->master[out][0]),
 				BF_REG_MASTER_8 + 2 * out);
@@ -3220,10 +3173,10 @@ static void bf_panel_out_resync(struct snd_usb_babyface *chip)
 				BF_REG_MASTER_8 + 2 * out + 1);
 		bf_vendor_write(chip, BF_REQ_CROSSPOINT,
 				bf_out_reg16(false, dim, chip->master[out][0]),
-				(BF_REG_MASTER_16 + 2 * out) | flag);
+				BF_REG_MASTER_16 + 2 * out);
 		bf_vendor_write(chip, BF_REQ_CROSSPOINT,
 				bf_out_reg16(false, dim, chip->master[out][1]),
-				(BF_REG_MASTER_16 + 2 * out + 1) | flag);
+				BF_REG_MASTER_16 + 2 * out + 1);
 	}
 }
 
