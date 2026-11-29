@@ -1797,8 +1797,9 @@ static int babyface_probe(struct usb_interface *intf,
 					BF_PREAMP_48V_MIC2 |
 					BF_PREAMP_PAD_MIC1 |
 					BF_PREAMP_PAD_MIC2);
-		chip->ref_level =
-			(chip->preamp & BF_PREAMP_REF_MASK) == BF_PREAMP_REF_4DBU ?
+		chip->ref_level[0] = chip->preamp & BF_PREAMP_REF_IN3 ?
+			BF_REF_LEVEL_4DBU : BF_REF_LEVEL_MINUS10DBV;
+		chip->ref_level[1] = chip->preamp & BF_PREAMP_REF_IN4 ?
 			BF_REF_LEVEL_4DBU : BF_REF_LEVEL_MINUS10DBV;
 	}
 
