@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Fixed
+- The mixer writes no longer cycle the two high bits of `wIndex`. They are
+  the two lowest bits of the unit's 18-bit gain, not a transaction counter
+  (TuxMix issue #20), so the same control value gave a level that moved
+  with the write's turn on every output but AN1/2. Measured on a Babyface
+  Pro FS through the AS1/2 loopback, PB1 into AS1/2 set to 4 eight times
+  with 1 to 4 other values between: 0.2.5 read between -72.5 and -75.2
+  dBFS, now -75.24 every time. The cross registers the driver clears at
+  session start were also left at up to 3 instead of 0. The bits are now
+  always 0.
+
 ## 0.2.5 (2026-11-27)
 
 ### Added

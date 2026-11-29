@@ -15,7 +15,6 @@ def sl(a, b):
 
 HEADER_EXTRAS = '''\
 /* ── shared driver state ─────────────────────────────────────── */
-extern const u16 bf_flag_cycle[4];
 extern const struct bf_source bf_sources[14];
 extern const u8 bf_xpoint_block[6];
 extern const struct snd_pcm_hw_constraint_list bf_rates_constraint;
@@ -106,10 +105,6 @@ proto = (file_head("protocol.c", "USB vendor requests, cold init, rate table.")
                      "bf_crosspoint_clear_cross", "bf_rate_lookup",
                      "bf_rates", "bf_rate_list", "bf_rates_constraint"])
          + "\n")
-# bf_flag_cycle is `static const u16` — handled by the generic unstatic? no,
-# its line is "static const u16 bf_flag_cycle[4]" — the regex needs the [4].
-proto = proto.replace("static const u16 bf_flag_cycle[4]",
-                      "const u16 bf_flag_cycle[4]")
 # bf_rates[] / bf_rate_list[] / bf_rates_constraint are static const arrays
 proto = proto.replace("static const struct bf_rate bf_rates[]",
                       "const struct bf_rate bf_rates[]")

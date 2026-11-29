@@ -263,6 +263,13 @@ Observations from the sweep:
   output's master volume) — to confirm.
 - The high wIndex flags cycle 0xC000 → 0x4000 → 0x8000 → 0x0000 on
   every write — a 2-bit transaction counter.
+  **Corrected 2026-11-29:** not a counter. They are the two lowest bits
+  of an 18-bit gain, `wValue = gain >> 2`, `wIndex = (gain & 3) << 14 |
+  register`, as `snd_bbfpro_vol_update()` splits it in class-compliant
+  mode (TuxMix issue #20). Measured on a Pro FS through the AS1/2
+  loopback with raw writes of the PB1 → AS1/2 crosspoint: at wValue
+  0x0010 the bits at 1, 2, 3 read +0.13, +0.26, +0.39 dB (law: +0.13,
+  +0.27, +0.40). The driver leaves them at 0.
 - The 0x1A companion writes (8-bit, wIdx 0x0006/0x0007) did NOT appear
   in the sweep — they seem tied to specific crosspoints (the PH3/4
   monitor path seen in earlier captures), not to every fader move.
