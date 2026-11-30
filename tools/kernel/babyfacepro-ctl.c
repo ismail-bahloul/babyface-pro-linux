@@ -4179,7 +4179,13 @@ static int bf_eq_upload(struct snd_usb_babyface *chip, const u8 *block)
 	return ret;
 }
 
-/* Write the L+R block pair for one strip (channel base = strip x 2). */
+/* Write the block for one strip.  Byte 2 is the channel the EQ acts on,
+ * 0-3 for AN1-AN4 (TuxMix issue #20, point 8), and byte 0 the unit EQ that
+ * holds it; strip n uses EQ n.  This used to write two blocks, channels
+ * 2n and 2n+1: measured on a Pro FS (a +12 dB bell on each strip, read on
+ * the inputs' noise), AN1's EQ acted on AN1 and AN2, AN2's on IN3 and IN4,
+ * and AN3's and AN4's on none of the four inputs.
+ */
 static int bf_eq_write_strip(struct snd_usb_babyface *chip, int strip)
 {
 	struct bf_eq_channel *e = &chip->eq[strip];
@@ -4193,16 +4199,10 @@ static int bf_eq_write_strip(struct snd_usb_babyface *chip, int strip)
 	 * highs).  cap_eq7: byte1 = 0x00 + 0x38 = 0x04000000 when off.
 	 */
 	u8 slope = (e->on && e->lc_hz > 0) ? e->slope : 0;
-	int ch, ret;
 
-	for (ch = 0; ch < 2; ch++) {
-		bf_eq_build_block(b, strip * 2 + ch, slope,
-				  e->on ? e->words : identity, shared, lc);
-		ret = bf_eq_upload(chip, b);
-		if (ret < 0)
-			return ret;
-	}
-	return 0;
+	bf_eq_build_block(b, strip, slope, e->on ? e->words : identity,
+			  shared, lc);
+	return bf_eq_upload(chip, b);
 }
 
 /* Recompute one strip's words + low cut from its params, re-upload.

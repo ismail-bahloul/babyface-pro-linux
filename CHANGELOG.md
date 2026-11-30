@@ -3,6 +3,13 @@
 ## Unreleased
 
 ### Fixed
+- Each input's EQ acts on that input. The driver wrote every strip's EQ
+  to two channels, 2n and 2n+1, while the channel byte is 0-3 for
+  AN1-AN4 (TuxMix issue #20): AN1's EQ also acted on AN2, AN2's acted on
+  IN3 and IN4 instead of AN2, and AN3's and AN4's on none of the inputs.
+  Measured on a Babyface Pro FS with a +12 dB bell at 2 kHz on each strip,
+  read on the inputs' noise: now each strip raises its own input by about
+  10 dB and leaves the other three.
 - The mixer writes no longer cycle the two high bits of `wIndex`. They are
   the two lowest bits of the unit's 18-bit gain, not a transaction counter
   (TuxMix issue #20), so the same control value gave a level that moved
