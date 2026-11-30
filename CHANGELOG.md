@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.6 (2026-11-30)
+
 ### Changed
 - `Instrument Ref Level` has two values, IN3 then IN4, so each instrument
   input takes its own +4dBu, -10dBV or Boost, as in TotalMix FX with the
