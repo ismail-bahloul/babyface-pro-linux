@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Changed
+- `Instrument Ref Level` has two values, IN3 then IN4, so each instrument
+  input takes its own +4dBu, -10dBV or Boost, as in TotalMix FX with the
+  pair split (TuxMix issue #20). Bit 2 of the preamp byte is IN3 at +4dBu
+  and bit 3 IN4; Boost is bit 0 (IN3) and bit 1 (IN4) of the 0x21 commit.
+  Measured on a Babyface Pro FS: each Boost bit raises only its own
+  input's noise floor, by 9 dB. A tool that writes one value (amixer)
+  still sets both.
+
 ### Fixed
 - Each input's EQ acts on that input. The driver wrote every strip's EQ
   to two channels, 2n and 2n+1, while the channel byte is 0-3 for

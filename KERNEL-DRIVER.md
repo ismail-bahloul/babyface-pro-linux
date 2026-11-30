@@ -206,9 +206,10 @@ first-impulse method.)  Full sweep `tools/kernel/latency-sweep.sh`:
      still unmeasured is the audio on the fibre itself, which needs
      S/PDIF-only gear at the other end.
    - **Ref level** (`Instrument Ref Level` enum, +4dBu/-10dBV/Boost) —
-     a single shared switch for the Instrument pair, not per-channel
-     (no separate bits exist for IN3 vs IN4). Boost's distinguishing
-     0x21 commit value (0x0003) is a one-shot, not a persisted register
+     two values since 2026-11-29, IN3 then IN4 (TuxMix #20, point 6):
+     bit 2 of the preamp byte is IN3 at +4dBu, bit 3 IN4, and Boost is
+     bit 0 (IN3) / bit 1 (IN4) of the 0x21 commit. It used to be one
+     shared switch. The 0x21 commit value is a one-shot, not a persisted register
      bit — `bf_preamp_state_write` now re-asserts it on every preamp
      write (any phantom/PAD toggle included), or Boost would silently
      degrade to plain -10dBV the next time anything else touched the
