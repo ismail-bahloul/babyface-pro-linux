@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Fixed
+- `PBx Stereo Split Switch` writes nothing to the unit any more (issue
+  #76, found by Vyeche). It used to write 0 dB for the pair's left
+  channel and silence for its right channel into AN1/2: a playback pair
+  turned down or muted there jumped to 0 dB on its left side, and its
+  right side went silent. TotalMix FX writes no AN1/2 crosspoint when a
+  pair is split or joined (usbmon, 2026-12-01, pair at -26.6 dB): a joined
+  pair and the same pair split hard left and hard right feed the same
+  cells. Checked on a Babyface Pro FS with usbmon: with PB1 at 2000 into
+  AN1/2, 0.2.6 wrote 0x2000 and 0x0000 on split, this version writes
+  nothing and the cells stay at 2000. Not measured: a pair split while
+  its width is not +1.00.
+
 ## 0.2.6 (2026-11-30)
 
 ### Changed

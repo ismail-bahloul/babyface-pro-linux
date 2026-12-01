@@ -1707,6 +1707,17 @@ EQ enabled with real parameter changes (user actions: enable, Low
   playback crosspoints into out0: stereo pair = 0x1000 (-6 dB per
   side), split-mono = alternating 0x2000 (0 dB, own side) / 0x0000
   (muted, other side) per mono channel.
+  **Superseded 2026-12-01 (issue #76)**: these were fader writes made
+  after a split, at 0 dB, not writes of the split itself. Captured again
+  with the TotalMix VM, PB1/2 at -26.6 dB in AN1/2, width +1.00, FX send
+  -62.6 dB: the split toggle writes NO AN1/2 crosspoint, only four small
+  FX-send cells (0x0144, 0x0145, 0x015e, 0x015f = 0x0002, the mono
+  channels' sends); after the split, a fader move on the left mono strip
+  writes only PB1→L (0x000c) and the right one only PB2→R (0x0027), at
+  the strip's level (both stayed at -26.6, panned L100 / R100); joining
+  again writes nothing at all.  A joined pair and the same pair split
+  hard left and hard right feed AN1/2 the same cells, so there is
+  nothing to write.  Not measured: a pair whose width is not +1.00.
 - **The split TOGGLE itself = ZERO USB writes (cap_split2.pcap,
   2026-08-24)**: clicking the stereo button on a Software Playback
   strip (split → re-link ×3, user-observed) emits NO vendor writes,
