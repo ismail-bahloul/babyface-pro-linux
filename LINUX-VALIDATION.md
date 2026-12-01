@@ -321,6 +321,10 @@ sequence (0x0000 on ch 0/1 alone sometimes leaves it engaged).
 - Stereo split ✅ (splittest.c, 3 A/B cycles): the 660 Hz (R) vanished
   and the 440 Hz jumped to the left ear at ~+6 dB — the
   0x2000/0x0000 split-mono pattern is correct.
+  **Superseded 2026-12-01 (issue #76)**: this confirmed what the driver
+  wrote, not what TotalMix does. TotalMix writes nothing on a split and
+  both channels keep playing at their level; the right channel going
+  silent was the bug. The switch now writes nothing.
 - Width: encoding confirmed (0.75 → 0x1C00/0x0400) but the 4
   registers do NOT affect PB1 — a stereo 440/660 tone was unchanged.
 - Loopback: direction CONFIRMED output→input (recording path) — the

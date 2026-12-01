@@ -227,6 +227,9 @@ first-impulse method.)  Full sweep `tools/kernel/latency-sweep.sh`:
    - **Stereo split** (`<PBx> Stereo Split Switch`) — fixed constants
      (no fader dependency, unlike phase), AN1/2 destination only, same
      scope as CUE/mute/solo's own low-map reach.
+     *2026-12-01 (issue #76): now a state only, it writes nothing, as
+     TotalMix FX does; the fixed constants silenced the right channel
+     and set the left one to 0 dB.*
    - New `BF_REG_LOWMAP_BASE_L`/`_R` constants generalize the low-map
      addressing MS-proc/width already used ad-hoc with hardcoded
      addresses (unchanged, just now named).

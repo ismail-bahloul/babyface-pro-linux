@@ -887,53 +887,22 @@ static int bf_phase_put(struct snd_kcontrol *kctl,
 	return 1;
 }
 
-/* Stereo split (PROTOCOL.md "Stereo split", cap_ctrl3.pcap, hardware-
- * verified): a playback pair's signal into the AN1/2 monitor bus goes
- * hard-split (L=0x2000/R=0x0000, "split-mono").  Only reaches the AN1/2
- * destination (its block of the map), the same scope as CUE/mute/solo.
- * `chip->xpoint[][]` is deliberately left untouched, same reasoning as
- * Phase.
+/* Stereo split: a state for the mixer applications, nothing on the wire.
  *
- * Joining the pair again puts back the pair's own AN1/2 crosspoint from
- * the cache.  It used to write L=R=0x1000, read as "-6 dB per side",
- * which issue #31 found to be 6 dB below what TotalMix FX writes for a
- * joined pair at 0 dB (0x2000 per side), and which also dropped
- * whatever level the user had set on that crosspoint.
+ * TotalMix FX writes no AN1/2 crosspoint when a playback pair is split or
+ * joined again (usbmon, 2026-12-01, pair at -26.6 dB in AN1/2, width
+ * +1.00): a joined pair and the same pair split into a hard-left and a
+ * hard-right mono strip feed AN1/2 the same cells, left channel to the
+ * left output, right channel to the right one, at the same level.  Only
+ * the fader moves after the split are per channel.
+ *
+ * This used to write 0x2000 for the left channel and 0x0000 for the
+ * right one into AN1/2: a pair turned down or muted there jumped to 0 dB
+ * on its left side, and its right side went silent (issue #76).
+ *
+ * Not measured: a pair split while its width is not +1.00.  The cached
+ * width keeps applying.
  */
-int bf_split_apply(struct snd_usb_babyface *chip, int pb, bool split)
-{
-	const struct bf_source *s = &bf_sources[BF_SRC_PB1 + pb];
-	int ret;
-
-	/* Joining goes back to the cached crosspoint, with the pair's
-	 * width on top.
-	 */
-	if (!split)
-		return bf_xpoint_write(chip, 0, BF_SRC_PB1 + pb,
-				       chip->xpoint[0][BF_SRC_PB1 + pb][0],
-				       chip->xpoint[0][BF_SRC_PB1 + pb][1]);
-
-	/* The AN1/2 block.  The same values also went to a "standard map"
-	 * half at 0x0068, which is AS1/2's submix, not part of AN1/2: it
-	 * overwrote AS1/2's own crosspoint for this playback pair.  The
-	 * cross terms a width leaves are cleared too.
-	 */
-	ret = bf_vendor_write(chip, BF_REQ_CROSSPOINT, 0x2000,
-			      BF_REG_XPOINT_BASE_L + s->idx_l);
-	if (ret < 0)
-		return ret;
-	ret = bf_vendor_write(chip, BF_REQ_CROSSPOINT, 0x0000,
-			      BF_REG_XPOINT_BASE_R + s->idx_l);
-	if (ret < 0)
-		return ret;
-	ret = bf_vendor_write(chip, BF_REQ_CROSSPOINT, 0x0000,
-			      BF_REG_XPOINT_BASE_L + s->idx_r);
-	if (ret < 0)
-		return ret;
-	return bf_vendor_write(chip, BF_REQ_CROSSPOINT, 0x0000,
-			       BF_REG_XPOINT_BASE_R + s->idx_r);
-}
-
 static int bf_split_get(struct snd_kcontrol *kctl,
 			struct snd_ctl_elem_value *ucontrol)
 {
@@ -950,14 +919,10 @@ static int bf_split_put(struct snd_kcontrol *kctl,
 	struct snd_usb_babyface *chip = snd_kcontrol_chip(kctl);
 	int pb = kctl->private_value;
 	bool split = ucontrol->value.integer.value[0];
-	int ret = 0;
 
 	guard(mutex)(&chip->mutex);
 	if (split == chip->split[pb])
 		return 0;
-	ret = bf_split_apply(chip, pb, split);
-	if (ret < 0)
-		return ret;
 	chip->split[pb] = split;
 	return 1;
 }
