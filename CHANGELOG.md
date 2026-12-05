@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.7 (2026-12-05)
+
 ### Added
 - `Main Out`: which output pair is the Main, as TotalMix FX's control room
   "assign > Main Out" (PH3/4 by default). `Dim Switch`, `Main Mono Switch`
