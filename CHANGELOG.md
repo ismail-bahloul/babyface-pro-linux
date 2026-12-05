@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.8 (2026-12-05)
+
 ### Added
 - `Meter Post FX Switch`: the unit's meters show the level after the
   strips' EQ, as TotalMix FX's "post FX" option (off by default). It writes
