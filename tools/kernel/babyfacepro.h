@@ -161,6 +161,10 @@
 #define BF_PREAMP_48V_MIC2		0x0002
 #define BF_PREAMP_PAD_MIC1		0x0010
 #define BF_PREAMP_PAD_MIC2		0x0020
+/* Meters after the strips' EQ ("post FX" in TotalMix FX's options), with
+ * its own mask: TotalMix writes 0x17 0x0040/0x0040 on, 0x0000/0x0040 off.
+ */
+#define BF_PREAMP_METER_POST_FX		0x0040
 
 /* Ref Level (Instr 3/4) - PROTOCOL.md "Ref level (Instr 3/4) - LABELED"
  * (cap_reflevel2.pcap, hardware-verified), one per input (TuxMix issue
@@ -486,6 +490,7 @@ struct snd_usb_babyface {
 	bool clock_optical;		/* clock source: false = Internal (default) */
 	bool optical_spdif;		/* Optical Out: false = ADAT (default) */
 	bool eq_not_recorded;		/* EQ for Record off (default: on) */
+	bool meter_post_fx;		/* meters after EQ (default: before) */
 	bool host_fx;			/* FX return from the host (BF_ARM_HOST_FX) */
 	s8 xwidth[14];			/* stereo sources' width, -100..100 */
 	u16 fxs[14];			/* FX send per source, 0..0x1000 */

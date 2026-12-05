@@ -386,6 +386,14 @@ int bf_state_apply_flags(struct snd_usb_babyface *chip)
 	if (ret < 0)
 		return ret;
 
+	if (chip->meter_post_fx) {
+		ret = bf_vendor_write(chip, BF_REQ_PREAMP,
+				      BF_PREAMP_METER_POST_FX,
+				      BF_PREAMP_METER_POST_FX);
+		if (ret < 0)
+			return ret;
+	}
+
 	ret = bf_fx_restore(chip);
 	if (ret < 0)
 		return ret;
