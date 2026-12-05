@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Added
+- `Meter Post FX Switch`: the unit's meters show the level after the
+  strips' EQ, as TotalMix FX's "post FX" option (off by default). It writes
+  what TotalMix FX does (usbmon: `0x17 0x0040/0x0040` on, `0x0000/0x0040`
+  off) and comes back after a resume. Checked on a Babyface Pro FS with
+  usbmon.
+
 ## 0.2.7 (2026-12-05)
 
 ### Added

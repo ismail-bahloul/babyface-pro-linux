@@ -1875,6 +1875,44 @@ static int bf_eq_record_put(struct snd_kcontrol *kctl,
 	return 1;
 }
 
+/* Meter Post FX: whether the unit's input meters show the level after
+ * the strips' EQ, as TotalMix FX's "post FX" option (off by default).
+ */
+static int bf_meter_post_fx_write(struct snd_usb_babyface *chip)
+{
+	return bf_vendor_write(chip, BF_REQ_PREAMP,
+			       chip->meter_post_fx ? BF_PREAMP_METER_POST_FX : 0,
+			       BF_PREAMP_METER_POST_FX);
+}
+
+static int bf_meter_post_fx_get(struct snd_kcontrol *kctl,
+				struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_usb_babyface *chip = snd_kcontrol_chip(kctl);
+
+	ucontrol->value.integer.value[0] = chip->meter_post_fx;
+	return 0;
+}
+
+static int bf_meter_post_fx_put(struct snd_kcontrol *kctl,
+				struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_usb_babyface *chip = snd_kcontrol_chip(kctl);
+	bool on = ucontrol->value.integer.value[0];
+	int ret;
+
+	guard(mutex)(&chip->mutex);
+	if (on == chip->meter_post_fx)
+		return 0;
+	chip->meter_post_fx = on;
+	ret = bf_meter_post_fx_write(chip);
+	if (ret < 0) {
+		chip->meter_post_fx = !on;
+		return ret;
+	}
+	return 1;
+}
+
 static int bf_link_get(struct snd_kcontrol *kctl,
 		       struct snd_ctl_elem_value *ucontrol)
 {
@@ -2683,6 +2721,17 @@ int babyface_create_flags(struct snd_usb_babyface *chip)
 		.info = bf_switch_info,
 		.get = bf_eq_record_get,
 		.put = bf_eq_record_put,
+	}, chip);
+	err = snd_ctl_add(chip->card, kctl);
+	if (err < 0)
+		return err;
+
+	kctl = snd_ctl_new1(&(struct snd_kcontrol_new){
+		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
+		.name = "Meter Post FX Switch",
+		.info = bf_switch_info,
+		.get = bf_meter_post_fx_get,
+		.put = bf_meter_post_fx_put,
 	}, chip);
 	err = snd_ctl_add(chip->card, kctl);
 	if (err < 0)
