@@ -2,7 +2,19 @@
 
 ## Unreleased
 
+### Added
+- `Main Out`: which output pair is the Main, as TotalMix FX's control room
+  "assign > Main Out" (PH3/4 by default). `Dim Switch`, `Main Mono Switch`
+  and `Cue` act on the chosen pair, with the writes TotalMix FX makes there
+  (usbmon, Main on AN1/2: Dim writes AN1/2's masters and clears the 0x2000
+  flag, CUE and Mono rewrite AN1/2's block). Choosing it writes nothing;
+  one of the three that is on moves with the Main, and a CUE of the new
+  Main ends. Checked on a Babyface Pro FS with usbmon.
+
 ### Fixed
+- `Main Mono Switch` now sums the Main's FX return too, as TotalMix FX does
+  (usbmon: the four FX return cells at half level). It used to leave it in
+  stereo.
 - `PBx Stereo Split Switch` writes nothing to the unit any more (issue
   #76, found by Vyeche). It used to write 0 dB for the pair's left
   channel and silence for its right channel into AN1/2: a playback pair

@@ -309,7 +309,9 @@
  */
 #define BF_DIM_STEPS			40
 #define BF_DIM_LEVEL_MAX_DB		65
-/* The output pair TotalMix FX calls Main (PH3/4). */
+/* The output pair TotalMix FX calls Main by default (PH3/4); "Main Out"
+ * moves it, see chip->main_out.
+ */
 #define BF_OUT_MAIN			1
 /* The block after the six outputs is the FX send bus: a source's send is
  * its crosspoint into it, 0 dB = 0x1000 (checked against TotalMix FX).
@@ -488,11 +490,12 @@ struct snd_usb_babyface {
 	s8 xwidth[14];			/* stereo sources' width, -100..100 */
 	u16 fxs[14];			/* FX send per source, 0..0x1000 */
 	u16 fxr[6];			/* FX return per output, 0..0x4000 */
-	u16 dim_saved[2];		/* pre-DIM Phones master (out 1 L/R) */
-	bool dim;			/* DIM engaged (-20 dB on Phones) */
+	u16 dim_saved[2];		/* pre-DIM Main master (L/R) */
+	bool dim;			/* DIM engaged (-20 dB on Main) */
 	u16 dim_steps;			/* DIM's cut in master steps (2 per dB) */
 	bool main_mono;			/* Main Mono: stereo sources summed on Main */
 	u8 cue;				/* CUE: output pair + 1 fed to Main, 0 off */
+	u8 main_out;			/* output pair that is Main (Main Out) */
 
 
 	/* front panel (babyfacepro-ctl.c) - 0x17 readback poll */
@@ -558,6 +561,7 @@ struct snd_usb_babyface {
 	struct snd_kcontrol *panel_kctl[6]; /* for snd_ctl_notify */
 	struct snd_kcontrol *panel_select_kctl[3]; /* per IN pair, likewise */
 	struct snd_kcontrol *dim_press_kctl;
+	struct snd_kcontrol *cue_kctl;	/* Main Out can end a CUE */
 	u32 dim_press_count;		/* front-panel DIM presses, wraps */
 
 	/* DSP EQ (babyfacepro-ctl.c) - 4 analog-input strips, params kept in state */

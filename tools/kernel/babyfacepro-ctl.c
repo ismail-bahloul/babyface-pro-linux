@@ -373,7 +373,7 @@ static int bf_master_put(struct snd_kcontrol *kctl,
 		return 0;
 
 	muted = chip->muted[out];
-	dim = (out == 1 && chip->dim) ? chip->dim_steps : 0;
+	dim = (out == chip->main_out && chip->dim) ? chip->dim_steps : 0;
 
 	/* Both registers, as TotalMix writes them: the 8-bit is the analog
 	 * level, the 16-bit the digital one.
@@ -399,8 +399,8 @@ static int bf_master_put(struct snd_kcontrol *kctl,
 
 	chip->master[out][0] = l;
 	chip->master[out][1] = r;
-	/* A Phones change while DIM is engaged re-bases the restore point. */
-	if (chip->dim && out == 1) {
+	/* A Main change while DIM is engaged re-bases the restore point. */
+	if (chip->dim && out == chip->main_out) {
 		chip->dim_saved[0] = l;
 		chip->dim_saved[1] = r;
 	}
@@ -445,7 +445,7 @@ static int bf_mute_put(struct snd_kcontrol *kctl,
 	if (muted == chip->muted[out])
 		return 0;
 
-	dim = (out == 1 && chip->dim) ? chip->dim_steps : 0;
+	dim = (out == chip->main_out && chip->dim) ? chip->dim_steps : 0;
 
 	/* TotalMix keeps the pre-mute fader value host-side, so unmute
 	 * restores it; mute is the 8-bit mute code and a zero 16-bit.
@@ -587,7 +587,7 @@ static int bf_xpoint_wire(struct snd_usb_babyface *chip, int out, int src,
 	 * own channel and (1 - w) / 2 from the other one.  At +1.00 the
 	 * cross terms are 0.  In the order TotalMix sends them.
 	 */
-	w = (chip->main_mono && out == BF_OUT_MAIN) ? 0 : chip->xwidth[src];
+	w = (chip->main_mono && out == chip->main_out) ? 0 : chip->xwidth[src];
 	ret = bf_vendor_write(chip, BF_REQ_CROSSPOINT, bf_width_part(l, w),
 			      base_l + s->idx_l);
 	if (ret < 0)
@@ -604,12 +604,12 @@ static int bf_xpoint_wire(struct snd_usb_babyface *chip, int out, int src,
 			       base_r + s->idx_r);
 }
 
-/* The output pair whose submix Main (PH3/4) plays: its own, or the one
- * a CUE picked.
+/* The output pair whose submix Main plays: its own, or the one a CUE
+ * picked.
  */
 static int bf_main_feed(struct snd_usb_babyface *chip)
 {
-	return chip->cue ? chip->cue - 1 : BF_OUT_MAIN;
+	return chip->cue ? chip->cue - 1 : chip->main_out;
 }
 
 /* Write a crosspoint the mixer set for output pair `out`, following CUE
@@ -625,13 +625,15 @@ int bf_xpoint_write(struct snd_usb_babyface *chip, int out, int src,
 {
 	int ret;
 
-	if (out == BF_OUT_MAIN && bf_main_feed(chip) != BF_OUT_MAIN)
+	int main = chip->main_out;
+
+	if (out == main && bf_main_feed(chip) != main)
 		return 0;
 	ret = bf_xpoint_wire(chip, out, src, l, r);
-	if (ret < 0 || out == BF_OUT_MAIN || out == BF_OUT_FX ||
+	if (ret < 0 || out == main || out == BF_OUT_FX ||
 	    bf_main_feed(chip) != out)
 		return ret;
-	return bf_xpoint_wire(chip, BF_OUT_MAIN, src, l, r);
+	return bf_xpoint_wire(chip, main, src, l, r);
 }
 
 static int bf_xpoint_info(struct snd_kcontrol *kctl,
@@ -1709,7 +1711,7 @@ static int bf_cue_write(struct snd_usb_babyface *chip)
 	int src, ret;
 
 	for (src = 0; src < 14; src++) {
-		ret = bf_xpoint_wire(chip, BF_OUT_MAIN, src,
+		ret = bf_xpoint_wire(chip, chip->main_out, src,
 				     chip->xpoint[feed][src][0],
 				     chip->xpoint[feed][src][1]);
 		if (ret < 0)
@@ -1729,7 +1731,7 @@ static int bf_cue_put(struct snd_kcontrol *kctl,
 	if (item > 6)
 		return -EINVAL;
 	/* Cueing Main is no cue at all. */
-	if (item == BF_OUT_MAIN + 1)
+	if (item == chip->main_out + 1)
 		item = 0;
 
 	guard(mutex)(&chip->mutex);
@@ -1911,7 +1913,7 @@ static int bf_ms_write(struct snd_usb_babyface *chip)
 
 	for (out = 0; out <= 1; out++) {
 		/* Main's block carries a cued output's levels (see CUE). */
-		int feed = out == BF_OUT_MAIN ? bf_main_feed(chip) : out;
+		int feed = out == chip->main_out ? bf_main_feed(chip) : out;
 
 		ret = bf_xpoint_wire(chip, out, 1, chip->xpoint[feed][1][0],
 				     chip->xpoint[feed][1][1]);
@@ -1966,12 +1968,13 @@ static int bf_ms_put(struct snd_kcontrol *kctl,
 	return 1;
 }
 
-/* DIM: 20 dB off the Phones master (out 1, both registers, see
- * bf_dim_step()), plus the 0x17 wVal=0x2000 wIdx=0x2000 flag; release
- * restores the pre-DIM master.  The master cache keeps the real volume.
- * TotalMix dims whichever output its Main Out names; that setting lives
- * on the host only (reassigning it writes nothing), and Phones is what
- * it names on a Babyface Pro out of the box.
+/* DIM: 20 dB off the Main master (both registers, see bf_dim_step()),
+ * plus the 0x17 wIdx=0x2000 flag; release restores the pre-DIM master.
+ * The master cache keeps the real volume.  TotalMix dims whichever
+ * output its Main Out names (Phones out of the box, see "Main Out").
+ * Measured with usbmon (2026-12-04): the flag is set (wVal 0x2000) only
+ * while Main is PH3/4; with Main on AN1/2, DIM writes AN1/2's masters
+ * and wVal 0x0000, on and off.
  */
 static int bf_dim_get(struct snd_kcontrol *kctl,
 		      struct snd_ctl_elem_value *ucontrol)
@@ -1988,40 +1991,41 @@ static int bf_dim_get(struct snd_kcontrol *kctl,
 int bf_dim_apply(struct snd_usb_babyface *chip, bool on)
 {
 	bool old = chip->dim;
-	bool muted = chip->muted[1];
+	int m = chip->main_out;
+	bool muted = chip->muted[m];
 	u16 step_l, step_r;
 	int ret;
 
 	lockdep_assert_held(&chip->mutex);
 	if (on) {
-		chip->dim_saved[0] = chip->master[1][0];
-		chip->dim_saved[1] = chip->master[1][1];
+		chip->dim_saved[0] = chip->master[m][0];
+		chip->dim_saved[1] = chip->master[m][1];
 	}
 	chip->dim = on;
-	step_l = on ? chip->master[1][0] : chip->dim_saved[0];
-	step_r = on ? chip->master[1][1] : chip->dim_saved[1];
+	step_l = on ? chip->master[m][0] : chip->dim_saved[0];
+	step_r = on ? chip->master[m][1] : chip->dim_saved[1];
 	ret = bf_vendor_write(chip, BF_REQ_GAIN,
 			      bf_out_reg8(muted, on ? chip->dim_steps : 0, step_l),
-			      BF_REG_MASTER_8 + 2 * 1);
+			      BF_REG_MASTER_8 + 2 * m);
 	if (ret < 0)
 		goto out;
 	ret = bf_vendor_write(chip, BF_REQ_GAIN,
 			      bf_out_reg8(muted, on ? chip->dim_steps : 0, step_r),
-			      BF_REG_MASTER_8 + 2 * 1 + 1);
+			      BF_REG_MASTER_8 + 2 * m + 1);
 	if (ret < 0)
 		goto out;
 	ret = bf_vendor_write(chip, BF_REQ_CROSSPOINT,
 			      bf_out_reg16(muted, on ? chip->dim_steps : 0, step_l),
-			      BF_REG_MASTER_16 + 2 * 1);
+			      BF_REG_MASTER_16 + 2 * m);
 	if (ret < 0)
 		goto out;
 	ret = bf_vendor_write(chip, BF_REQ_CROSSPOINT,
 			      bf_out_reg16(muted, on ? chip->dim_steps : 0, step_r),
-			      BF_REG_MASTER_16 + 2 * 1 + 1);
+			      BF_REG_MASTER_16 + 2 * m + 1);
 	if (ret < 0)
 		goto out;
 	ret = bf_vendor_write(chip, BF_REQ_PREAMP,
-			      on ? 0x2000 : 0x0000, 0x2000);
+			      on && m == BF_OUT_MAIN ? 0x2000 : 0x0000, 0x2000);
 	if (ret < 0)
 		goto out;
 	return 0;
@@ -2096,12 +2100,34 @@ static int bf_dim_level_put(struct snd_kcontrol *kctl,
 	return 1;
 }
 
+static int bf_fxr_write(struct snd_usb_babyface *chip, int out, u16 v);
+
+/* Main's stereo sources and FX return, from the cache of the output that
+ * feeds it, for a Main Mono change.
+ */
+static int bf_main_stereo_write(struct snd_usb_babyface *chip)
+{
+	int main = chip->main_out, feed = bf_main_feed(chip);
+	int src, ret;
+
+	for (src = BF_SRC_STEREO; src < 14; src++) {
+		ret = bf_xpoint_wire(chip, main, src,
+				     chip->xpoint[feed][src][0],
+				     chip->xpoint[feed][src][1]);
+		if (ret < 0)
+			return ret;
+	}
+	return bf_fxr_write(chip, main, chip->fxr[main]);
+}
+
 /* Main Mono: TotalMix FX's mono button on the control room.  It sums the
- * stereo sources into the Main pair (PH3/4) by taking their width to 0
- * for that output only: each source's own width (see below) stays what
- * it is for every other output.  Measured: switching it on writes the
- * Main crosspoints of PB3 and PB4 at 0x1000 on both sides, off writes
- * 0x2000 / 0 back.  See bf_xpoint_write().
+ * stereo sources into the Main pair by taking their width to 0 for that
+ * output only: each source's own width (see below) stays what it is for
+ * every other output.  Measured: switching it on writes the Main
+ * crosspoints of PB3 and PB4 at 0x1000 on both sides, off writes
+ * 0x2000 / 0 back; the FX return goes the same way (usbmon, 2026-12-05,
+ * cells 0x4c/0x4d/0x66/0x67), and with Main on AN1/2 it is AN1/2's
+ * block.  See bf_xpoint_write().
  */
 static int bf_main_mono_get(struct snd_kcontrol *kctl,
 			    struct snd_ctl_elem_value *ucontrol)
@@ -2117,24 +2143,18 @@ static int bf_main_mono_put(struct snd_kcontrol *kctl,
 {
 	struct snd_usb_babyface *chip = snd_kcontrol_chip(kctl);
 	bool on = ucontrol->value.integer.value[0];
-	bool old;
-	int feed, src, ret;
+	int ret;
 
 	guard(mutex)(&chip->mutex);
 	if (on == chip->main_mono)
 		return 0;
-	old = chip->main_mono;
 	chip->main_mono = on;
-	feed = bf_main_feed(chip);
-	for (src = BF_SRC_STEREO; src < 14; src++) {
-		/* Main's block, whichever submix feeds it (see CUE). */
-		ret = bf_xpoint_wire(chip, BF_OUT_MAIN, src,
-				     chip->xpoint[feed][src][0],
-				     chip->xpoint[feed][src][1]);
-		if (ret < 0) {
-			chip->main_mono = old;
-			return ret;
-		}
+	/* Main's block, whichever submix feeds it (see CUE). */
+	ret = bf_main_stereo_write(chip);
+	if (ret < 0) {
+		chip->main_mono = !on;
+		bf_main_stereo_write(chip);
+		return ret;
 	}
 	return 1;
 }
@@ -2323,7 +2343,7 @@ static int bf_fxr_write(struct snd_usb_babyface *chip, int out, u16 v)
 {
 	u16 base_l = BF_REG_XPOINT_BASE_L + BF_REG_XPOINT_STRIDE * out;
 	u16 base_r = BF_REG_XPOINT_BASE_R + BF_REG_XPOINT_STRIDE * out;
-	int w = (chip->main_mono && out == BF_OUT_MAIN) ? 0 : BF_WIDTH_STEREO;
+	int w = (chip->main_mono && out == chip->main_out) ? 0 : BF_WIDTH_STEREO;
 	int ret;
 
 	ret = bf_vendor_write(chip, BF_REQ_CROSSPOINT, bf_width_part(v, w),
@@ -2340,6 +2360,114 @@ static int bf_fxr_write(struct snd_usb_babyface *chip, int out, u16 v)
 		return ret;
 	return bf_vendor_write(chip, BF_REQ_CROSSPOINT, bf_width_part(v, w),
 			       base_r + BF_FXR_IDX_R);
+}
+
+/* Main Out: the output pair that is Main, TotalMix FX's control room
+ * "assign > Main Out" (PH3/4 out of the box).  Choosing it writes
+ * nothing (usbmon, 2026-12-04); DIM, CUE and Main Mono then act on the
+ * chosen pair, as measured with Main on AN1/2.  One that is engaged moves
+ * with Main: the old pair gets its own master and submix back, the new
+ * one takes DIM, the cued submix and the mono sum.  A CUE of the new Main
+ * itself ends.
+ */
+static const char *const bf_main_out_texts[] = {
+	"AN1/2", "PH3/4", "AS1/2", "ADAT3/4", "ADAT5/6", "ADAT7/8", NULL
+};
+
+static int bf_main_out_info(struct snd_kcontrol *kctl,
+			    struct snd_ctl_elem_info *uinfo)
+{
+	return snd_ctl_enum_info(uinfo, 1, 6, bf_main_out_texts);
+}
+
+static int bf_main_out_get(struct snd_kcontrol *kctl,
+			   struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_usb_babyface *chip = snd_kcontrol_chip(kctl);
+
+	ucontrol->value.enumerated.item[0] = chip->main_out;
+	return 0;
+}
+
+/* Main's block (sources and FX return) from the cache: the feed's
+ * submix, summed if Main Mono is on.
+ */
+static int bf_main_block_write(struct snd_usb_babyface *chip)
+{
+	int ret = bf_cue_write(chip);
+
+	if (ret < 0)
+		return ret;
+	return bf_fxr_write(chip, chip->main_out, chip->fxr[chip->main_out]);
+}
+
+static int bf_main_move(struct snd_usb_babyface *chip, u8 to)
+{
+	bool dim = chip->dim, mono = chip->main_mono;
+	u8 cue = chip->cue, from = chip->main_out;
+	bool block = mono || cue;
+	int ret;
+
+	if (dim) {
+		ret = bf_dim_apply(chip, false);
+		if (ret < 0)
+			return ret;
+	}
+	if (block) {
+		chip->main_mono = false;
+		chip->cue = 0;
+		ret = bf_main_block_write(chip);
+		if (ret < 0)
+			goto undo;
+	}
+	chip->main_out = to;
+	chip->cue = cue == to + 1 ? 0 : cue;
+	chip->main_mono = mono;
+	if (block) {
+		ret = bf_main_block_write(chip);
+		if (ret < 0)
+			goto undo;
+	}
+	if (dim) {
+		ret = bf_dim_apply(chip, true);
+		if (ret < 0)
+			goto undo;
+	}
+	return 0;
+undo:
+	/* Back to the old Main, on the wire too as far as it goes. */
+	chip->main_out = from;
+	chip->cue = cue;
+	chip->main_mono = mono;
+	if (block)
+		bf_main_block_write(chip);
+	if (dim && !chip->dim)
+		bf_dim_apply(chip, true);
+	return ret;
+}
+
+static int bf_main_out_put(struct snd_kcontrol *kctl,
+			   struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_usb_babyface *chip = snd_kcontrol_chip(kctl);
+	unsigned int item = ucontrol->value.enumerated.item[0];
+	u8 cue;
+	int ret;
+
+	if (item > 5)
+		return -EINVAL;
+
+	guard(mutex)(&chip->mutex);
+	if (item == chip->main_out)
+		return 0;
+	cue = chip->cue;
+	ret = bf_main_move(chip, item);
+	if (ret < 0)
+		return ret;
+	if (chip->cue != cue && chip->cue_kctl)
+		snd_ctl_notify(chip->card, SNDRV_CTL_EVENT_MASK_VALUE,
+			       &chip->cue_kctl->id);
+	return 1;
 }
 
 static int bf_fxr_info(struct snd_kcontrol *kctl,
@@ -2510,6 +2638,18 @@ int babyface_create_flags(struct snd_usb_babyface *chip)
 		.info = bf_cue_info,
 		.get = bf_cue_get,
 		.put = bf_cue_put,
+	}, chip);
+	err = snd_ctl_add(chip->card, kctl);
+	if (err < 0)
+		return err;
+	chip->cue_kctl = kctl;
+
+	kctl = snd_ctl_new1(&(struct snd_kcontrol_new){
+		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
+		.name = "Main Out",
+		.info = bf_main_out_info,
+		.get = bf_main_out_get,
+		.put = bf_main_out_put,
 	}, chip);
 	err = snd_ctl_add(chip->card, kctl);
 	if (err < 0)
@@ -2900,7 +3040,7 @@ static void bf_panel_write_master(struct snd_usb_babyface *chip, int out,
 				  u16 l, u16 r)
 {
 	bool muted = chip->muted[out];
-	u16 dim = (out == 1 && chip->dim) ? chip->dim_steps : 0;
+	u16 dim = (out == chip->main_out && chip->dim) ? chip->dim_steps : 0;
 
 	bf_vendor_write(chip, BF_REQ_GAIN, bf_out_reg8(muted, dim, l),
 			BF_REG_MASTER_8 + 2 * out);
@@ -2912,8 +3052,8 @@ static void bf_panel_write_master(struct snd_usb_babyface *chip, int out,
 			BF_REG_MASTER_16 + 2 * out + 1);
 	chip->master[out][0] = l;
 	chip->master[out][1] = r;
-	/* A Phones change while DIM is engaged re-bases the restore. */
-	if (chip->dim && out == 1) {
+	/* A Main change while DIM is engaged re-bases the restore. */
+	if (chip->dim && out == chip->main_out) {
 		chip->dim_saved[0] = l;
 		chip->dim_saved[1] = r;
 	}
@@ -2946,7 +3086,7 @@ static void bf_panel_out_wheel_write(struct snd_usb_babyface *chip, int out,
 				     u16 l, u16 r)
 {
 	bool muted = chip->muted[out];
-	u16 dim = (out == 1 && chip->dim) ? chip->dim_steps : 0;
+	u16 dim = (out == chip->main_out && chip->dim) ? chip->dim_steps : 0;
 
 	bf_vendor_write(chip, BF_REQ_CROSSPOINT, bf_out_reg16(muted, dim, l),
 			BF_REG_MASTER_16 + 2 * out);
@@ -2954,8 +3094,8 @@ static void bf_panel_out_wheel_write(struct snd_usb_babyface *chip, int out,
 			BF_REG_MASTER_16 + 2 * out + 1);
 	chip->master[out][0] = l;
 	chip->master[out][1] = r;
-	/* A Phones change while DIM is engaged re-bases the restore. */
-	if (chip->dim && out == 1) {
+	/* A Main change while DIM is engaged re-bases the restore. */
+	if (chip->dim && out == chip->main_out) {
 		chip->dim_saved[0] = l;
 		chip->dim_saved[1] = r;
 	}
@@ -3140,7 +3280,7 @@ static void bf_panel_out_resync(struct snd_usb_babyface *chip)
 			return;
 	}
 	if (!chip->muted[out]) {
-		u16 dim = (out == 1 && chip->dim) ? chip->dim_steps : 0;
+		u16 dim = (out == chip->main_out && chip->dim) ? chip->dim_steps : 0;
 
 		bf_vendor_write(chip, BF_REQ_GAIN,
 				bf_out_reg8(false, dim, chip->master[out][0]),
