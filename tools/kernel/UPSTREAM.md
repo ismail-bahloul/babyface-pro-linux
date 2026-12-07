@@ -71,7 +71,7 @@ DRIVERS`):
 
 ```text
 RME BABYFACE PRO FS DRIVER (PROPRIETARY MODE)
-M:	Ismaïl Bahloul <i.bahloul01@gmail.com>
+M:	Ismaïl Bahloul <ismail@ismailbahloul.com>
 L:	alsa-devel@alsa-project.org (moderated for non-subscribers)
 S:	Maintained
 F:	sound/usb/babyfacepro/
