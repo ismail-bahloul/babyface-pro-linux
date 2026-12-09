@@ -900,7 +900,7 @@ static int bf_phase_put(struct snd_kcontrol *kctl,
  *
  * This used to write 0x2000 for the left channel and 0x0000 for the
  * right one into AN1/2: a pair turned down or muted there jumped to 0 dB
- * on its left side, and its right side went silent (issue #76).
+ * on its left side, and its right side went silent.
  *
  * Not measured: a pair split while its width is not +1.00.  The cached
  * width keeps applying.
@@ -4346,7 +4346,7 @@ static int bf_eq_upload(struct snd_usb_babyface *chip, const u8 *block)
 }
 
 /* Write the block for one strip.  Byte 2 is the channel the EQ acts on,
- * 0-3 for AN1-AN4 (TuxMix issue #20, point 8), and byte 0 the unit EQ that
+ * 0-3 for AN1-AN4, as RME's driver writes it, and byte 0 the unit EQ that
  * holds it; strip n uses EQ n.  This used to write two blocks, channels
  * 2n and 2n+1: measured on a Pro FS (a +12 dB bell on each strip, read on
  * the inputs' noise), AN1's EQ acted on AN1 and AN2, AN2's on IN3 and IN4,

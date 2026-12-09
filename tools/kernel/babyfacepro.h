@@ -168,8 +168,8 @@
 #define BF_PREAMP_METER_POST_FX		0x0040
 
 /* Ref Level (Instr 3/4) - PROTOCOL.md "Ref level (Instr 3/4) - LABELED"
- * (cap_reflevel2.pcap, hardware-verified), one per input (TuxMix issue
- * #20, point 6).  +4dBu is bit 2 of the preamp byte for IN3 and bit 3
+ * (cap_reflevel2.pcap, hardware-verified), one per input, as RME's
+ * driver writes them.  +4dBu is bit 2 of the preamp byte for IN3 and bit 3
  * for IN4 (TotalMix FX with the pair split writes 0x0008 for IN3 alone
  * at -10dBV); Boost shares -10dBV's bits and is set by the 0x21 commit
  * value, bit 0 for IN3 and bit 1 for IN4 (measured on a Pro FS: each bit
