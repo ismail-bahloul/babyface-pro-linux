@@ -461,7 +461,9 @@ struct snd_usb_babyface {
 					 * "Front Panel Select" controls expose them
 					 * so that alsactl can keep them across boots.
 					 */
-	unsigned long panel_start;	/* jiffies at panel_start (boot re-assert) */
+	unsigned long panel_start;	/* jiffies at probe: the alsactl restore
+					 * window of "Front Panel Selection"
+					 */
 	bool reprobe;			/* the unit was probed before since the
 					 * module was loaded
 					 */
@@ -481,9 +483,12 @@ struct snd_usb_babyface {
 					 * 2 both, 3 none (3 too when not known);
 					 * host-tracked, not in the readback
 					 */
-	int panel_sel_hold;		/* consecutive ticks with byte3 = 0x50
-					 * (SELECT held > 200 ms = the OUT-balance
-					 * gesture; a tap flashes only ~100-150 ms,
+	bool panel_sel_down;		/* byte3 = 0x50 (SELECT flash) on the last
+					 * poll
+					 */
+	unsigned long panel_sel_t;	/* jiffies when that flash was first seen:
+					 * held 200 ms = the OUT-balance gesture
+					 * (a tap flashes only ~100-150 ms,
 					 * selhold_probe2 - no engaged bit)
 					 */
 	/* The OUT wheel's own level per side, in half-dB, valid while the
