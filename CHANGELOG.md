@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.9 (2026-12-09)
+
 ### Fixed
 - Front panel: SELECT pressed in OUT mode no longer moves the input
   channel selection. The unit does not step it there, and back in IN its
