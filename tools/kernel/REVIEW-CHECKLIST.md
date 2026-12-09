@@ -119,8 +119,8 @@ Do not assume a v7 finding is fixed because v8 did not repeat it.
 | 6 | MIX wheel: no selection, and the optical pair | Fixed: no selection does nothing. Explained: Opt is one stereo source, SELECT does not split it (same as the TuxMix emulator). |
 | 6 | stale OUT wheel state | Fixed (16dc88d): any other master write drops the wheel's level. Explained: resync per last output and skipped below -64 dB. |
 | 6 | selection put while panel_in is unknown | Explained: stored per pair, loaded at the first IN readback; nothing acts on a guess meanwhile. |
-| 6 | panel_mix_db2 not seeded when MIX is on at the first poll; no notify | Fixed: notify, and the seed (16dc88d, cache read only). The engage display now goes to the wheel's targets (None: none, Both: both): changes panel writes, NOT checked on the unit yet. |
-| 6 | SELECT hold counted in ticks | Fixed (16dc88d): timed, 200 ms. OPEN: does a SELECT press in OUT mode step the unit's IN selection? Needs a press test. |
+| 6 | panel_mix_db2 not seeded when MIX is on at the first poll; no notify | Fixed: notify, and the seed (16dc88d, cache read only). The engage display now goes to the wheel's targets (None: none, Both: both). On the unit (2026-12-09): in MIX only the left VU ever lights, whatever is written to 0x000B; TotalMix FX (VM capture, same day) writes the engage value to both 0x000A and 0x000B and moves only the left channel, ignoring SELECT. So the 0x000B write is one TotalMix makes too. |
+| 6 | SELECT hold counted in ticks | Fixed (16dc88d): timed, 200 ms. SELECT in OUT mode: checked on the unit 2026-12-09, it does not step, and back in IN the next press only shows; fixed (fa8b412), checked again with presses. |
 | 6 | panel_poll_ms and urb_split undocumented | Explained. |
 | 6 | wheel counter saturates | Explained; the wrong comment is fixed. |
 | 7 | shared biquad gain overwritten | Fixed (f04c28f). |

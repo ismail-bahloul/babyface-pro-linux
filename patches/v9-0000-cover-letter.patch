@@ -178,9 +178,10 @@ The seven front-panel and probe points, five fixed in patches 6 and 7:
 
  - The SELECT hold (patch 6) is timed, 200 ms from the first poll that
    sees the flash, instead of counting 10 polls; the fast poll after an
-   OUT wheel click made that 50 ms.  [DRAFT: the SELECT press that
-   starts a hold in OUT mode still steps the IN selection; check on the
-   unit whether its LEDs step too, then fix or explain.]
+   OUT wheel click made that 50 ms.  A SELECT press in OUT mode no
+   longer steps the IN selection: checked on the unit, it keeps its
+   selection there, and back in IN the next press only shows it, which
+   the driver now follows too.
 
  - The EQ at probe (patch 7): the four strips are sent as off, the
    blocks EQ Enable Off sends, so a reload no longer leaves the
@@ -206,6 +207,11 @@ BIT() for the signed Q27 constant, and the MAINTAINERS note on the
 patches that add files).
 
 Validated on the unit (Babyface Pro FS, firmware 322) with this tree:
+
+ - The SELECT and MIX handling of patch 6 with presses on the panel:
+   the driver's selection followed the unit's LEDs through OUT and
+   back, and TotalMix FX, captured with usbmon on the same unit, also
+   writes the MIX display value to both channels of the pair.
 
  - regress.sh --mixer-restore --disconnect-test: 41/41 (every rate
    from 32 to 192 kHz in full duplex with no xrun, period/buffer

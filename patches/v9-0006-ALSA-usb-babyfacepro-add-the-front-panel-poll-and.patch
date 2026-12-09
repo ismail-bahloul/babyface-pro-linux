@@ -1,4 +1,4 @@
-From fff1e25bc45bfb3206e5795f022fc9db55d0cd4e Mon Sep 17 00:00:00 2001
+From 3169055757b06777475451e225e53b57ac344592 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Isma=C3=AFl=20Bahloul?= <ismail@ismailbahloul.com>
 Date: Wed, 9 Dec 2026 11:40:41 +0100
 Subject: [PATCH v9 6/8] ALSA: usb: babyfacepro: add the front-panel poll and
@@ -61,13 +61,13 @@ Co-developed-by: David Fredman <davfre@gmail.com>
 Signed-off-by: David Fredman <davfre@gmail.com>
 Signed-off-by: Ismaïl Bahloul <ismail@ismailbahloul.com>
 ---
- sound/usb/babyfacepro/babyfacepro-ctl.c | 1450 ++++++++++++++++++++++-
+ sound/usb/babyfacepro/babyfacepro-ctl.c | 1462 ++++++++++++++++++++++-
  sound/usb/babyfacepro/babyfacepro.c     |   73 +-
  sound/usb/babyfacepro/babyfacepro.h     |  130 +-
- 3 files changed, 1642 insertions(+), 11 deletions(-)
+ 3 files changed, 1654 insertions(+), 11 deletions(-)
 
 diff --git a/sound/usb/babyfacepro/babyfacepro-ctl.c b/sound/usb/babyfacepro/babyfacepro-ctl.c
-index 8335b10a7..bb23afbe3 100644
+index 8335b10a7..ca2c5a346 100644
 --- a/sound/usb/babyfacepro/babyfacepro-ctl.c
 +++ b/sound/usb/babyfacepro/babyfacepro-ctl.c
 @@ -3,7 +3,8 @@
@@ -235,7 +235,7 @@ index 8335b10a7..bb23afbe3 100644
  	}
  	return 0;
  }
-@@ -2020,3 +2127,1344 @@ int babyface_create_flags(struct snd_usb_babyface *chip)
+@@ -2020,3 +2127,1356 @@ int babyface_create_flags(struct snd_usb_babyface *chip)
  
  	return 0;
  }
@@ -1092,12 +1092,24 @@ index 8335b10a7..bb23afbe3 100644
 +		bf_panel_notify(chip, BF_PANEL_KCTL_OUT);
 +	}
 +
++	/* Back from OUT mode to IN: the LEDs went dark, and the next SELECT
++	 * press only shows the selection again, as after an IN switch
++	 * (checked on the unit 2026-12-09: Left, OUT, a SELECT tap, IN,
++	 * then SELECT showed Left).
++	 */
++	if (pcls == 1 && cls == 2) {
++		guard(mutex)(&chip->mutex);
++		chip->panel_select_armed = false;
++	}
++
 +	/* SELECT press cycles the channel selection L -> R -> both -> none
 +	 * -> L (manual sec. 5.1).  The state is NOT in the readback
-+	 * (panelprobe 2026-08-24), so it is tracked host-side.
++	 * (panelprobe 2026-08-24), so it is tracked host-side.  Not in OUT
++	 * mode: there SELECT starts the balance gesture and the unit keeps
++	 * its selection (same check).
 +	 */
 +	if (st[3] == BF_PANEL_FLASH_SELECT &&
-+	    chip->panel_prev[3] != BF_PANEL_FLASH_SELECT) {
++	    chip->panel_prev[3] != BF_PANEL_FLASH_SELECT && cls != 1) {
 +		struct snd_kcontrol *kctl;
 +
 +		scoped_guard(mutex, &chip->mutex)

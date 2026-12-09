@@ -1,4 +1,4 @@
-From 2e658f638835e0861a1f00d9c6331bcf61793161 Mon Sep 17 00:00:00 2001
+From bdb7fa62f60513cc93f8b3954b3f8d7af09b333f Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Isma=C3=AFl=20Bahloul?= <ismail@ismailbahloul.com>
 Date: Wed, 9 Dec 2026 11:40:41 +0100
 Subject: [PATCH v9 7/8] ALSA: usb: babyfacepro: add the hardware DSP EQ
@@ -35,7 +35,7 @@ Signed-off-by: Ismaïl Bahloul <ismail@ismailbahloul.com>
  3 files changed, 689 insertions(+), 3 deletions(-)
 
 diff --git a/sound/usb/babyfacepro/babyfacepro-ctl.c b/sound/usb/babyfacepro/babyfacepro-ctl.c
-index bb23afbe3..a41b81c46 100644
+index ca2c5a346..aa3ae6618 100644
 --- a/sound/usb/babyfacepro/babyfacepro-ctl.c
 +++ b/sound/usb/babyfacepro/babyfacepro-ctl.c
 @@ -4,7 +4,8 @@
@@ -48,7 +48,7 @@ index bb23afbe3..a41b81c46 100644
   *
   * See babyfacepro.h for the shared device state and register map,
   * and babyfacepro.c for the core driver (protocol, PCM streaming,
-@@ -3468,3 +3469,629 @@ int babyface_create_panel(struct snd_usb_babyface *chip)
+@@ -3480,3 +3481,629 @@ int babyface_create_panel(struct snd_usb_babyface *chip)
  
  	return 0;
  }
