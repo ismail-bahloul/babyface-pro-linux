@@ -142,7 +142,7 @@
 #define BF_SETTINGS_EQ_NOT_RECORDED	0x0040
 
 /* Preamp state byte (0x17, wIdx 0x003F - full state, verified).  This
- * is the write index; the state reads back at BF_REG_PANEL_READ (a read
+ * is the write index; the state reads back at BF_REG_PREAMP_READ (a read
  * at 0x003F returns 0).
  * NOTE 2026-08-26 (cap_reflevel3.pcap): the 0x0C "base" is NOT a
  * constant - it is the Instr 3/4 REF-LEVEL bits (bits 2-3, +4dBu =
@@ -151,6 +151,7 @@
  * which is correct for the driver (no ref-level control).
  */
 #define BF_REG_PREAMP			0x003f
+#define BF_REG_PREAMP_READ		0x0000
 #define BF_REG_GAIN			0x0000	/* + mic 0-3 (bReq 0x1a) */
 #define BF_PREAMP_REF_4DBU		0x000c
 #define BF_PREAMP_REF_MASK		0x000c
