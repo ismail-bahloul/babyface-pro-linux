@@ -185,6 +185,46 @@ it as the record of what was actually mailed on 2026-09-02.
    linux-sound@vger.kernel.org, linux-kernel@vger.kernel.org. Re-run
    before actually mailing — MAINTAINERS entries can change.
 
+## v9 - DRAFT 2026-12-09, not sent
+
+`patches/v9-*.patch`: v8 plus fixes only, same 8-patch split, still on
+next-20261026. Each fix is folded into the patch that owns its code; the
+driver code at the end of the series equals branch `upstream/v9-code`
+(64b7cd4 plus the fix commits below). The address is now
+ismail@ismailbahloul.com (From, Signed-off-by, MAINTAINERS, MODULE_AUTHOR);
+the cover letter says so.
+
+In v9: f61c526 (Sashiko on v8), a146b7f (relative DIM), e686551 (preamp
+read at wIndex 0 before the cold init), 94fe3b0 (stereo scale 0x2000 and
+per-source Width; the MIX-wheel part goes to patch 6), f04c28f (high
+shelf sign, shared gain), aef9493 (48V/PAD always written), 9dba270
+(Trim/MS/phase in the crosspoint path, adapted without the FX bus),
+bb6b85d (no wIndex low-bit cycling, adapted without Dim Level), 2f1aa55
+(ref level per input), 2be6922 (EQ on its own channel), 9b82bfd (split
+writes nothing). From 93042b5 only the probe comment on the MIDI
+interface.
+
+Left for a follow-up series: 93042b5 MIDI ports, 07079c7 EQ for Record,
+390a97d Dim Level and Main Mono, 24c2d12 FX sends/returns, 933de5f Cue,
+a0a06fa 14-channel PCMs and Host FX, 349f324 Main Out, 5d4369b Meter Post
+FX.
+
+Done on the draft: every intermediate state builds out of tree (clang,
+W=1, no warnings), selftests.sh passes on the final code, checkpatch
+--strict has no errors (known notes only), and the driver parts of the
+patches applied in order reproduce `upstream/v9-code`.
+
+Before sending:
+- Cut it again in a current linux-next or sound for-next tree (no local
+  tree exists): the non-driver hunks (MAINTAINERS, Kconfig, Makefile,
+  index.rst) were carried over from v8 by hand, so the MAINTAINERS
+  index line is stale. In-tree W=1 build of each patch, checkpatch,
+  get_maintainer.pl.
+- regress.sh --mixer-restore --disconnect-test on the unit with this
+  exact code (touches 48V), plus usbmon checks; fill the two DRAFT
+  blocks of the cover letter.
+- Read the series and the cover letter, then git send-email.
+
 ## v4 - SENT 2026-09-14
 
 Mailed via `git send-email` to linux-sound@vger.kernel.org, Cc

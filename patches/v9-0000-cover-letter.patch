@@ -1,0 +1,192 @@
+From 6dafbd1ebb9cf5b978976a85b9fc66aa60100b31 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Isma=C3=AFl=20Bahloul?= <ismail@ismailbahloul.com>
+Date: Wed, 9 Dec 2026 11:41:16 +0100
+Subject: [PATCH v9 0/8] ALSA: usb: add RME Babyface Pro driver (proprietary mode)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Hi Takashi,
+
+This is v9 of the RME Babyface Pro proprietary-mode driver.  The split
+is unchanged from v5 (core, masters and crosspoints, preamp, routing
+flags, suspend/resume, front panel, DSP EQ, design document), and the
+series is still based on next-20261026, so this is again a fix round,
+not a rebase.
+
+Most of it comes from new USB captures of TotalMix FX, made with
+usbmon on a unit passed through to a Windows VM, and from a user's
+captures of the same software on a non-FS unit.  They showed that
+several things v8 did were wrong in ways an application can see: the
+crosspoint scale of the stereo sources, a single ref level for two
+inputs, a DIM that could make a quiet output louder, and an EQ written
+to the wrong inputs.  I would rather fix those before the driver is
+merged than change a control's meaning afterwards, so v9 carries only
+fixes.  The features added out of tree since v8 are left for a
+follow-up series once this one is in (list at the end).
+
+Two controls change shape, both in a direction a saved state survives:
+"Instrument Ref Level" has two values (IN3, IN4) instead of one, and
+the single "Width" control is replaced by one "<source> Width" control
+per stereo source.  Everything else keeps its name and range, except
+that the stereo sources' crosspoints now go up to +6 dB.
+
+I also changed my address: the series is signed off with
+ismail@ismailbahloul.com instead of i.bahloul01@gmail.com, and the
+MAINTAINERS entry and MODULE_AUTHOR follow.
+
+Changes since v8:
+
+ - Probe and stream (patch 1), the Sashiko findings on v8.  Probe
+   checks that the three streaming altsettings carry the interrupt
+   endpoints the URBs are submitted to.  The URBs and their coherent
+   buffers are freed at disconnect, once the session is down, instead
+   of at the last close of the card, when the host controller that
+   allocated them may be gone.  A failed session start stops both
+   directions with an xrun, since the other one may have started and
+   has no URBs left.  The period floor follows the rate through two hw
+   rules, so a period the double and quad speeds cannot carry is no
+   longer offered and then refused in hw_params().  Each unit takes
+   the first index[]/id[] entry no other card holds.  The calls that
+   disabled autosuspend at probe and enabled it at disconnect are gone:
+   the driver does not set supports_autosuspend, so the USB core keeps
+   the device awake anyway, and the enable at disconnect changed the
+   power policy of the whole device, its MIDI interface included.
+
+ - Crosspoints (patch 2).  A stereo source (AS1/2, ADAT, the
+   playbacks) is 0x2000 at 0 dB and 0x4000 at +6 dB, as TotalMix FX
+   writes it; only a mono input sits at 0x16a0 per side, the centre of
+   the pan law.  v8 used the mono scale for every source, so the stereo
+   sources read 3 dB off, stopped at +3 dB, and the playback default
+   was 3 dB below TotalMix's.  The playback default is now 0x2000.  A
+   saved level keeps its raw value, so it sounds the same and reads
+   3 dB lower.
+   The two high bits of wIndex in a 0x12 write are not a transaction
+   counter, as v8 assumed: they are the two lowest bits of an 18-bit
+   level, the way snd_bbfpro_vol_update() splits it for the same unit
+   in class-compliant mode.  Cycling them moved the level of every
+   output but AN1/2 by up to 2.7 dB from one write to the next.  Every
+   write now leaves them at 0.
+
+ - Preamp and inputs (patch 3).  IN3 and IN4 each have a ref level:
+   +4dBu is bit 2 (IN3) and bit 3 (IN4) of the preamp byte, and Boost
+   is bit 0 (IN3) and bit 1 (IN4) of the 0x21 commit, so the control
+   has two values.  The preamp state reads back at wIndex 0; v8 read it
+   at the write index, which always returns 0, and after the cold init,
+   which clears it, so every probe found 48V and PAD off.  Probe now
+   reads it first and writes it back after the cold init.  48V and PAD
+   are written even when the cache already matches, because the cache
+   can be stale.  Trim and phase have no registers of their own; v8
+   wrote the trim level over the faders and a fader move dropped the
+   phase invert.  Both now ride on every write of the input's
+   crosspoints, the trim scaling the fader level in every output's
+   mix.  The stereo split writes nothing, as TotalMix FX does: a joined
+   pair and the same pair split hard left and right feed the same
+   cells.  v8 wrote 0 dB on the left side and silence on the right.
+
+ - Routing flags (patch 4).  DIM takes 20 dB off the current Phones
+   level instead of setting it to -20 dB, which made any level below
+   -20 dB louder; the v8 capture was made at 0 dB, where the two agree.
+   The MS processor goes through the crosspoint write path, so a later
+   fader move on AN2 no longer unmutes it.  The Width control wrote
+   fixed values into the AN1 and AN2 crosspoints of two outputs, over
+   the levels set there, although AN1 and AN2 are mono inputs.  Width
+   belongs to a stereo source: "<source> Width" (-100..100, 100 is
+   plain stereo) rewrites the source's four crosspoints in every output
+   it feeds.  The replay helper, bf_state_apply_flags(), now arrives in
+   this patch, where the first state it replays does.
+
+ - Suspend/resume (patch 5).  The autosuspend change above; it also
+   inherits the replay changes of patches 3 and 4, which drop the
+   separate Trim and MS replays.
+
+ - Front panel (patch 6).  The MIX wheel works on the stereo scale for
+   a stereo source and goes through the same crosspoint path, so it
+   keeps trim and phase.
+
+ - EQ (patch 7).  Each strip's block goes to its own channel (byte 2,
+   0-3 for AN1-AN4); v8 uploaded two blocks per strip, so AN1's EQ also
+   acted on AN2, and AN3's and AN4's landed on AS1/2 and ADAT.  The
+   high shelf's a1 had the wrong sign (+3 dB at 5 kHz came out about
+   17 dB low), and the shared gain is the product of the three bands'
+   b0/a0, not the last band's.  Both now match the words TotalMix FX
+   writes, to a few LSB.
+
+ - Documentation (patch 8).  No change.
+
+[DRAFT: build and checkpatch results to confirm in the rebased tree]
+Every patch builds on its own with W=1 and no warnings.  checkpatch
+--strict reports no errors; the known false positives are the same as
+v8 ('ang' for the CORDIC angle, BIT() for the signed Q27 constant, the
+USB descriptor field names, and the MAINTAINERS note on the patches
+that add files).
+
+[DRAFT: to fill in after the run on the unit with this exact tree]
+Validated on the unit with this tree:
+
+ - regress.sh --mixer-restore --disconnect-test: ...
+
+Each fix was also measured on its own when it was made, on a Babyface
+Pro FS (firmware 322): the stereo scale, DIM, the EQ words and the
+split against TotalMix FX with usbmon; the low wIndex bits through the
+AS1/2 loopback (a level that moved between -72.5 and -75.2 dBFS now
+reads -75.24 every time); each input's ref level and EQ on the noise
+floor of its own capture channel.
+
+Known limitations:
+
+ - USB autosuspend is not supported; S3 suspend/resume works.
+
+ - The exact high-frequency warping of the EQ coefficients against the
+   vendor curve is still open.  The other open points listed in v8 are
+   settled: the preamp readback index (wIndex 0), the width ownership
+   (it belongs to a stereo source), and DIM's scope (TotalMix's Main
+   Out setting writes nothing to the unit).
+
+ - The URB size and count are load-time parameters, though the size
+   follows the period the application asks for.
+
+Left for a follow-up series: the unit's MIDI ports in this mode, the
+14-channel PCMs with the FX bus for host effects, per-source FX sends
+and per-output FX returns, Cue and Main Out, Dim Level and Main Mono,
+EQ for Record, and Meter Post FX.
+
+Disclosure: as with previous versions, the reverse-engineering and
+substantial portions of the kernel implementation were written with
+heavy assistance from AI coding assistants.  All of it was verified by
+hand on real hardware; the human authors remain responsible for the
+result via Signed-off-by.
+
+Thanks,
+Ismaïl
+
+
+Ismaïl Bahloul (8):
+  ALSA: usb: add RME Babyface Pro driver core (probe, PCM stream)
+  ALSA: usb: babyfacepro: add output masters and crosspoint routing
+  ALSA: usb: babyfacepro: add mic preamp, phantom/pad and input trim
+  ALSA: usb: babyfacepro: add routing flags and varispeed pitch
+  ALSA: usb: babyfacepro: add S3 suspend/resume
+  ALSA: usb: babyfacepro: add the front-panel poll and controls
+  ALSA: usb: babyfacepro: add the hardware DSP EQ
+  Documentation: sound: add the Babyface Pro proprietary-mode design doc
+
+ Documentation/sound/cards/babyface-pro.rst |  218 ++
+ Documentation/sound/cards/index.rst        |    1 +
+ MAINTAINERS                                |    6 +
+ sound/usb/Kconfig                          |   17 +
+ sound/usb/Makefile                         |    2 +-
+ sound/usb/babyfacepro/Makefile             |    4 +
+ sound/usb/babyfacepro/babyfacepro-ctl.c    | 3998 ++++++++++++++++++++++++++++++
+ sound/usb/babyfacepro/babyfacepro.c        | 2051 ++++++++++++++++
+ sound/usb/babyfacepro/babyfacepro.h        |  579 +++++
+ 9 files changed, 6875 insertions(+), 1 deletion(-)
+ create mode 100644 Documentation/sound/cards/babyface-pro.rst
+ create mode 100644 sound/usb/babyfacepro/Makefile
+ create mode 100644 sound/usb/babyfacepro/babyfacepro-ctl.c
+ create mode 100644 sound/usb/babyfacepro/babyfacepro.c
+ create mode 100644 sound/usb/babyfacepro/babyfacepro.h
+
+-- 
+2.56.1
+
