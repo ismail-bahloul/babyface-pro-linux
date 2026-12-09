@@ -746,7 +746,7 @@ int babyface_create_masters(struct snd_usb_babyface *chip)
 	return 0;
 }
 
-/* Boost's 0x21 commit value (0x0003) is NOT a persisted register bit -
+/* Boost's 0x21 commit value (bit 0 IN3, bit 1 IN4) is NOT a persisted register bit -
  * PROTOCOL.md's "Ref level" section found it only in the one-shot 0x21
  * value alongside the 0x17 state write, so it has to be re-sent
  * alongside EVERY preamp write (phantom/PAD toggles, AN 1>2, link and
@@ -755,9 +755,13 @@ int babyface_create_masters(struct snd_usb_babyface *chip)
  */
 int bf_preamp_commit(struct snd_usb_babyface *chip)
 {
-	return bf_vendor_write(chip, BF_REQ_PREAMP_COMMIT,
-			       chip->ref_level == BF_REF_LEVEL_BOOST ?
-			       0x0003 : 0x0000, 0x0000);
+	u16 boost = 0;
+	int i;
+
+	for (i = 0; i < 2; i++)
+		if (chip->ref_level[i] == BF_REF_LEVEL_BOOST)
+			boost |= BIT(i);
+	return bf_vendor_write(chip, BF_REQ_PREAMP_COMMIT, boost, 0x0000);
 }
 
 int bf_preamp_state_write(struct snd_usb_babyface *chip)
@@ -1230,8 +1234,7 @@ static int bf_phantom_put(struct snd_kcontrol *kctl,
 }
 
 /* Ref Level (Instr 3/4) - see the constants' own comment in the
- * header. A single shared 3-state switch, not per-channel (the
- * protocol has no independent bits for IN3 vs IN4).
+ * header.  One 3-state value per input: item[0] is IN3, item[1] IN4.
  */
 static const char *const bf_reflevel_texts[] = {
 	"+4dBu", "-10dBV", "Boost", NULL
@@ -1240,7 +1243,7 @@ static const char *const bf_reflevel_texts[] = {
 static int bf_reflevel_info(struct snd_kcontrol *kctl,
 			    struct snd_ctl_elem_info *uinfo)
 {
-	return snd_ctl_enum_info(uinfo, 1, 3, bf_reflevel_texts);
+	return snd_ctl_enum_info(uinfo, 2, 3, bf_reflevel_texts);
 }
 
 static int bf_reflevel_get(struct snd_kcontrol *kctl,
@@ -1248,34 +1251,43 @@ static int bf_reflevel_get(struct snd_kcontrol *kctl,
 {
 	struct snd_usb_babyface *chip = snd_kcontrol_chip(kctl);
 
-	ucontrol->value.enumerated.item[0] = chip->ref_level;
+	ucontrol->value.enumerated.item[0] = chip->ref_level[0];
+	ucontrol->value.enumerated.item[1] = chip->ref_level[1];
 	return 0;
 }
 
 static int bf_reflevel_put(struct snd_kcontrol *kctl,
 			   struct snd_ctl_elem_value *ucontrol)
 {
+	static const u16 ref_bit[2] = { BF_PREAMP_REF_IN3, BF_PREAMP_REF_IN4 };
 	struct snd_usb_babyface *chip = snd_kcontrol_chip(kctl);
-	unsigned int item = ucontrol->value.enumerated.item[0];
+	unsigned int item[2] = {
+		ucontrol->value.enumerated.item[0],
+		ucontrol->value.enumerated.item[1],
+	};
+	int old_ref_level[2];
 	u16 old_preamp;
-	int old_ref_level;
-	int ret = 0;
+	int i, ret;
 
-	if (item > BF_REF_LEVEL_BOOST)
+	if (item[0] > BF_REF_LEVEL_BOOST || item[1] > BF_REF_LEVEL_BOOST)
 		return -EINVAL;
 
 	guard(mutex)(&chip->mutex);
-	if ((int)item == chip->ref_level)
+	if ((int)item[0] == chip->ref_level[0] &&
+	    (int)item[1] == chip->ref_level[1])
 		return 0;
 	old_preamp = chip->preamp;
-	old_ref_level = chip->ref_level;
-	chip->preamp = (chip->preamp & ~BF_PREAMP_REF_MASK) |
-		       (item == BF_REF_LEVEL_4DBU ? BF_PREAMP_REF_4DBU : 0);
-	chip->ref_level = item;
+	memcpy(old_ref_level, chip->ref_level, sizeof(old_ref_level));
+	for (i = 0; i < 2; i++) {
+		chip->preamp &= ~ref_bit[i];
+		if (item[i] == BF_REF_LEVEL_4DBU)
+			chip->preamp |= ref_bit[i];
+		chip->ref_level[i] = item[i];
+	}
 	ret = bf_preamp_state_write(chip);
 	if (ret < 0) {
 		chip->preamp = old_preamp;
-		chip->ref_level = old_ref_level;
+		memcpy(chip->ref_level, old_ref_level, sizeof(old_ref_level));
 		return ret;
 	}
 	return 1;

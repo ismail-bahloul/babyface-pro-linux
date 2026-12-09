@@ -141,6 +141,8 @@
 #define BF_REG_GAIN			0x0000	/* + mic 0-3 (bReq 0x1a) */
 #define BF_PREAMP_REF_4DBU		0x000c
 #define BF_PREAMP_REF_MASK		0x000c
+#define BF_PREAMP_REF_IN3		0x0004	/* IN3 at +4dBu */
+#define BF_PREAMP_REF_IN4		0x0008	/* IN4 at +4dBu */
 #define BF_PREAMP_BASE			BF_PREAMP_REF_4DBU
 #define BF_PREAMP_48V_MIC1		0x0001
 #define BF_PREAMP_48V_MIC2		0x0002
@@ -148,13 +150,15 @@
 #define BF_PREAMP_PAD_MIC2		0x0020
 
 /* Ref Level (Instr 3/4) - PROTOCOL.md "Ref level (Instr 3/4) - LABELED"
- * (cap_reflevel2.pcap, hardware-verified): a single shared 3-state
- * switch for the Instrument pair.  +4dBu/-10dBV are bits 2-3 of the
- * preamp byte (BF_PREAMP_REF_MASK); Boost shares -10dBV's bits and is
- * distinguished only by the 0x21 commit value (0x0003, not the usual
- * 0x0000) - not a persisted register bit, so it must be tracked
- * host-side (chip->ref_level) and re-asserted on every preamp write,
- * not just the one that engaged it (see bf_preamp_state_write).
+ * (cap_reflevel2.pcap, hardware-verified), one per input (TuxMix issue
+ * #20, point 6).  +4dBu is bit 2 of the preamp byte for IN3 and bit 3
+ * for IN4 (TotalMix FX with the pair split writes 0x0008 for IN3 alone
+ * at -10dBV); Boost shares -10dBV's bits and is set by the 0x21 commit
+ * value, bit 0 for IN3 and bit 1 for IN4 (measured on a Pro FS: each bit
+ * raises only its own input's noise floor, by 9 dB).  The commit is not
+ * a persisted register bit, so it must be tracked host-side
+ * (chip->ref_level[]) and re-asserted on every preamp write, not just
+ * the one that engaged it (see bf_preamp_state_write).
  */
 #define BF_REF_LEVEL_4DBU		0
 #define BF_REF_LEVEL_MINUS10DBV		1
@@ -423,8 +427,8 @@ struct snd_usb_babyface {
 					 * fader - xpoint[][] is left
 					 * untouched, same as phase.
 					 */
-	int ref_level;			/* Instr 3/4 ref level, one of the
-					 * BF_REF_LEVEL_* values
+	int ref_level[2];		/* IN3, IN4 ref level, each one of
+					 * the BF_REF_LEVEL_* values
 					 * (0 = +4dBu, the default)
 					 */
 	struct snd_kcontrol *trim_kctl[4]; /* for snd_ctl_notify */
