@@ -1259,7 +1259,9 @@ static int babyface_pcm_hw_params(struct snd_pcm_substream *subs,
 		chip->alt = r->alt;
 		chip->frame_bytes = r->frame_bytes;
 		/* The DSP EQ coefficients depend on fs: re-upload. */
-		bf_eq_reupload(chip);
+		ret = bf_eq_reupload(chip);
+		if (ret < 0)
+			return ret;
 		dev_dbg(&chip->dev->dev, "rate %u Hz (alt %u)\n",
 			chip->rate, chip->alt);
 	}
@@ -1781,7 +1783,7 @@ static int babyface_probe(struct usb_interface *intf,
 	 * back after.  Boost shares -10dBV's bits and only exists in the
 	 * one-shot commit value, so it cannot be recovered here.
 	 */
-	err = bf_vendor_read(chip, BF_REQ_PREAMP, BF_REG_PANEL_READ, st);
+	err = bf_vendor_read(chip, BF_REQ_PREAMP, BF_REG_PREAMP_READ, st);
 	preamp_read = err >= 0;
 	if (!preamp_read) {
 		dev_dbg(&intf->dev, "preamp readback failed: %d\n", err);
@@ -1863,6 +1865,7 @@ static int babyface_probe(struct usb_interface *intf,
 		goto error;
 	}
 	pcm->private_data = chip;
+	chip->pcm = pcm;
 	strscpy(pcm->name, "Babyface Pro", sizeof(pcm->name));
 	snd_pcm_set_ops(pcm, SNDRV_PCM_STREAM_PLAYBACK, &babyface_pcm_ops);
 	snd_pcm_set_ops(pcm, SNDRV_PCM_STREAM_CAPTURE, &babyface_pcm_ops);
@@ -1929,6 +1932,10 @@ static int babyface_probe(struct usb_interface *intf,
 	 * restore that alsactl issues right after probe must see it.
 	 */
 	chip->reprobe = bf_seen_before(dev);
+	/* The "Front Panel Selection" restore window opens here, once: a
+	 * resume does not reopen it, since alsactl does not restore then.
+	 */
+	chip->panel_start = jiffies;
 
 	/* The DSP coefficient stream (EQ, bulk ep 0x0A) lives on interface
 	 * 1, which has a single altsetting (alt 0) already active in the
@@ -1943,6 +1950,14 @@ static int babyface_probe(struct usb_interface *intf,
 		dev_err(&intf->dev, "EQ control creation failed: %d\n", err);
 		goto error;
 	}
+	/* bf_cold_init() does not clear the DSP EQ, so a reload would leave
+	 * the previous filters running while the controls read Off.  Send
+	 * the four strips as they now are (off), as a rate change does.
+	 */
+	scoped_guard(mutex, &chip->mutex)
+		err = bf_eq_reupload(chip);
+	if (err < 0)
+		dev_warn(&intf->dev, "EQ reset failed: %d\n", err);
 
 	bf_midi_create(chip);
 
@@ -2021,14 +2036,11 @@ static int babyface_suspend(struct usb_interface *intf, pm_message_t message)
 {
 	struct snd_usb_babyface *chip = usb_get_intfdata(intf);
 	struct list_head *p;
-	struct snd_device *sdev;
 
 	if (!chip)
 		return 0;
-	list_for_each_entry(sdev, &chip->card->devices, list) {
-		if (sdev->type == SNDRV_DEV_PCM)
-			snd_pcm_suspend_all(sdev->device_data);
-	}
+	snd_power_change_state(chip->card, SNDRV_CTL_POWER_D3hot);
+	snd_pcm_suspend_all(chip->pcm);
 	/* The URB handlers queue the work: kill them first. */
 	scoped_guard(mutex, &chip->mutex) {
 		if (chip->streaming)
@@ -2062,8 +2074,7 @@ static int bf_resume_locked(struct snd_usb_babyface *chip)
 	 * are not part of the register state re-applied above, so re-send
 	 * them.
 	 */
-	bf_eq_reupload(chip);
-	return 0;
+	return bf_eq_reupload(chip);
 }
 
 static int babyface_resume(struct usb_interface *intf)
@@ -2095,6 +2106,10 @@ static int babyface_resume(struct usb_interface *intf)
 		list_for_each(p, &chip->midi_list)
 			snd_usbmidi_resume(p);
 	}
+	/* Back to D0 even on an error, so a control or PCM call fails
+	 * instead of sleeping until the next resume.
+	 */
+	snd_power_change_state(chip->card, SNDRV_CTL_POWER_D0);
 	return err;
 }
 

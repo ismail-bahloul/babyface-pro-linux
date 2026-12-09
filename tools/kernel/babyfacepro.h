@@ -142,7 +142,7 @@
 #define BF_SETTINGS_EQ_NOT_RECORDED	0x0040
 
 /* Preamp state byte (0x17, wIdx 0x003F - full state, verified).  This
- * is the write index; the state reads back at BF_REG_PANEL_READ (a read
+ * is the write index; the state reads back at BF_REG_PREAMP_READ (a read
  * at 0x003F returns 0).
  * NOTE 2026-08-26 (cap_reflevel3.pcap): the 0x0C "base" is NOT a
  * constant - it is the Instr 3/4 REF-LEVEL bits (bits 2-3, +4dBu =
@@ -151,6 +151,7 @@
  * which is correct for the driver (no ref-level control).
  */
 #define BF_REG_PREAMP			0x003f
+#define BF_REG_PREAMP_READ		0x0000
 #define BF_REG_GAIN			0x0000	/* + mic 0-3 (bReq 0x1a) */
 #define BF_PREAMP_REF_4DBU		0x000c
 #define BF_PREAMP_REF_MASK		0x000c
@@ -167,8 +168,8 @@
 #define BF_PREAMP_METER_POST_FX		0x0040
 
 /* Ref Level (Instr 3/4) - PROTOCOL.md "Ref level (Instr 3/4) - LABELED"
- * (cap_reflevel2.pcap, hardware-verified), one per input (TuxMix issue
- * #20, point 6).  +4dBu is bit 2 of the preamp byte for IN3 and bit 3
+ * (cap_reflevel2.pcap, hardware-verified), one per input, as RME's
+ * driver writes them.  +4dBu is bit 2 of the preamp byte for IN3 and bit 3
  * for IN4 (TotalMix FX with the pair split writes 0x0008 for IN3 alone
  * at -10dBV); Boost shares -10dBV's bits and is set by the 0x21 commit
  * value, bit 0 for IN3 and bit 1 for IN4 (measured on a Pro FS: each bit
@@ -200,7 +201,7 @@
  *	right side = 0x001a + 0x34 * pair + idx_r		(bReq 0x12)
  *
  * Measured on a Pro FS through the six digital loopbacks (2026-10-26, and
- * issue #31 from captures of RME's driver): the block at 0x0034 feeds
+ * captures of RME's own driver): the block at 0x0034 feeds
  * PH3/4, 0x0068 AS1/2, 0x009c ADAT3/4, 0x00d0 ADAT5/6, 0x0104 ADAT7/8 and
  * 0x0138 the FX send.  AN1/2 is the block at 0x0000, the one this file
  * used to call the "low map": it is not a layer beside a standard map but
@@ -395,6 +396,7 @@ void snd_usbmidi_resume(struct list_head *p);
 
 struct snd_usb_babyface {
 	struct snd_card *card;
+	struct snd_pcm *pcm;
 	struct usb_device *dev;
 	struct usb_interface *iface;
 	struct usb_interface *midi_iface;	/* claimed, or NULL */
@@ -502,7 +504,6 @@ struct snd_usb_babyface {
 	u8 cue;				/* CUE: output pair + 1 fed to Main, 0 off */
 	u8 main_out;			/* output pair that is Main (Main Out) */
 
-
 	/* front panel (babyfacepro-ctl.c) - 0x17 readback poll */
 	struct delayed_work panel_work;
 	unsigned int panel_poll_ms;	/* front-panel poll interval, module param */
@@ -519,12 +520,14 @@ struct snd_usb_babyface {
 					 * "Front Panel Select" controls expose them
 					 * so that alsactl can keep them across boots.
 					 */
-	unsigned long panel_start;	/* jiffies at panel_start (boot re-assert) */
+	unsigned long panel_start;	/* jiffies at probe: the alsactl restore
+					 * window of "Front Panel Selection"
+					 */
 	bool reprobe;			/* the unit was probed before since the
 					 * module was loaded
 					 */
 	int panel_button;		/* latched button event (consumed on get) */
-	int panel_wheel;		/* accumulated wheel delta (consumed on get) */
+	int panel_wheel;		/* running wheel count, clamped to s16 */
 	int panel_in;			/* enum: 0 unknown, 1 Ch1/2, 2 Ch3/4, 3 Opt */
 	int panel_out;			/* enum: 0 unknown, 1 Ch1/2, 2 Phones, 3 Opt */
 	bool panel_mix;			/* MIX engaged - HOST-latched (like TotalMix):
@@ -539,9 +542,12 @@ struct snd_usb_babyface {
 					 * 2 both, 3 none (3 too when not known);
 					 * host-tracked, not in the readback
 					 */
-	int panel_sel_hold;		/* consecutive ticks with byte3 = 0x50
-					 * (SELECT held > 200 ms = the OUT-balance
-					 * gesture; a tap flashes only ~100-150 ms,
+	bool panel_sel_down;		/* byte3 = 0x50 (SELECT flash) on the last
+					 * poll
+					 */
+	unsigned long panel_sel_t;	/* jiffies when that flash was first seen:
+					 * held 200 ms = the OUT-balance gesture
+					 * (a tap flashes only ~100-150 ms,
 					 * selhold_probe2 - no engaged bit)
 					 */
 	/* The OUT wheel's own level per side, in half-dB, valid while the
@@ -632,7 +638,7 @@ void babyface_panel_stop(struct snd_usb_babyface *chip);
 void babyface_panel_work(struct work_struct *work);
 void bf_eq_band_words(s32 *w, int type, s32 freq_hz, s32 q100,
 		      s32 gain_x10, s32 fs);
-void bf_eq_reupload(struct snd_usb_babyface *chip);
+int bf_eq_reupload(struct snd_usb_babyface *chip);
 void bf_eq_defaults(struct snd_usb_babyface *chip);
 int babyface_create_eq(struct snd_usb_babyface *chip);
 
