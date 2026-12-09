@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+### Fixed
+- Front panel: SELECT pressed in OUT mode no longer moves the input
+  channel selection. The unit does not step it there, and back in IN its
+  next press only shows it, so the driver drifted from the LEDs and the
+  wheel or SET could act on the wrong channel. Checked with panel presses
+  on a Babyface Pro FS and a TotalMix FX capture.
+- Front panel: MIX with both channels selected writes the display to both
+  of them, as TotalMix FX does (usbmon).
+- Front panel: a level set from software while the OUT wheel is turning is
+  no longer overwritten by the wheel's next step.
+- Front panel: the SELECT hold that sets the balance is timed from the
+  press, not from the last poll.
+- The four EQs are written "off" to the unit at load. After a reload the
+  unit kept the old EQ on while the controls showed Off.
+- Every control fails with -ENODEV once the unit is unplugged, instead of
+  sending to a device that is gone.
+- Suspend and resume move the card's power state, so a control or PCM
+  call made during suspend waits for the resume.
+
+Found by the review of the kernel series (v8). Checked on a Babyface Pro
+FS: regress.sh 41/41 with mixer restore and disconnect mid-stream.
+
 ## 0.2.8 (2026-12-05)
 
 ### Added
