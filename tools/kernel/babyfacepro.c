@@ -1243,7 +1243,9 @@ static int babyface_pcm_hw_params(struct snd_pcm_substream *subs,
 		chip->alt = r->alt;
 		chip->frame_bytes = r->frame_bytes;
 		/* The DSP EQ coefficients depend on fs: re-upload. */
-		bf_eq_reupload(chip);
+		ret = bf_eq_reupload(chip);
+		if (ret < 0)
+			return ret;
 		dev_dbg(&chip->dev->dev, "rate %u Hz (alt %u)\n",
 			chip->rate, chip->alt);
 	}
@@ -1799,6 +1801,7 @@ static int babyface_probe(struct usb_interface *intf,
 		goto error;
 	}
 	pcm->private_data = chip;
+	chip->pcm = pcm;
 	strscpy(pcm->name, "Babyface Pro", sizeof(pcm->name));
 	snd_pcm_set_ops(pcm, SNDRV_PCM_STREAM_PLAYBACK, &babyface_pcm_ops);
 	snd_pcm_set_ops(pcm, SNDRV_PCM_STREAM_CAPTURE, &babyface_pcm_ops);
@@ -1947,14 +1950,10 @@ static int babyface_suspend(struct usb_interface *intf, pm_message_t message)
 {
 	struct snd_usb_babyface *chip = usb_get_intfdata(intf);
 
-	struct snd_device *sdev;
-
 	if (!chip)
 		return 0;
-	list_for_each_entry(sdev, &chip->card->devices, list) {
-		if (sdev->type == SNDRV_DEV_PCM)
-			snd_pcm_suspend_all(sdev->device_data);
-	}
+	snd_power_change_state(chip->card, SNDRV_CTL_POWER_D3hot);
+	snd_pcm_suspend_all(chip->pcm);
 	/* The URB handlers queue the work: kill them first. */
 	scoped_guard(mutex, &chip->mutex) {
 		if (chip->streaming)
@@ -1986,8 +1985,7 @@ static int bf_resume_locked(struct snd_usb_babyface *chip)
 	 * are not part of the register state re-applied above, so re-send
 	 * them.
 	 */
-	bf_eq_reupload(chip);
-	return 0;
+	return bf_eq_reupload(chip);
 }
 
 static int babyface_resume(struct usb_interface *intf)
@@ -2014,6 +2012,10 @@ static int babyface_resume(struct usb_interface *intf)
 		err = bf_resume_locked(chip);
 	if (!err)
 		babyface_panel_start(chip);
+	/* Back to D0 even on an error, so a control or PCM call fails
+	 * instead of sleeping until the next resume.
+	 */
+	snd_power_change_state(chip->card, SNDRV_CTL_POWER_D0);
 	return err;
 }
 
