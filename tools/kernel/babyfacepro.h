@@ -389,7 +389,6 @@ struct snd_usb_babyface {
 	unsigned int out_inflight;
 
 	/* mixer state (no gain readback exists - host-side mirror) */
-	u8 flag_cnt;			/* 0xc000/0x4000/0x8000/0x0000 */
 	struct snd_kcontrol *master_kctl[6];
 	u16 master[6][2];		/* cached masters, in BF_MASTER_STEP_* */
 	bool muted[6];
@@ -540,8 +539,6 @@ int babyface_restore_state(struct snd_usb_babyface *chip);
 int bf_state_apply_flags(struct snd_usb_babyface *chip);
 
 /* babyfacepro-ctl.c */
-extern const u16 bf_flag_cycle[4];
-int bf_vendor_write_cycle(struct snd_usb_babyface *chip, u8 req, u16 val, u16 idx);
 int bf_crosspoint_clear_cross(struct snd_usb_babyface *chip,
 			      unsigned int pair);
 int babyface_write_default_mixer(struct snd_usb_babyface *chip);
