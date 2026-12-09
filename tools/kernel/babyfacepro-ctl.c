@@ -724,6 +724,8 @@ int babyface_create_xpoints(struct snd_usb_babyface *chip)
 				sizeof(kctl->id.name));
 			strlcat(kctl->id.name, " Playback Volume",
 				sizeof(kctl->id.name));
+			if (!kctl)
+				return -ENOMEM;
 			err = snd_ctl_add(chip->card, kctl);
 			if (err < 0)
 				return err;
@@ -1136,6 +1138,8 @@ int babyface_create_trim(struct snd_usb_babyface *chip)
 			return -ENOMEM;
 		strscpy(kctl->id.name, bf_sources[src].name, sizeof(kctl->id.name));
 		strlcat(kctl->id.name, " Phase Switch", sizeof(kctl->id.name));
+		if (!kctl)
+			return -ENOMEM;
 		err = snd_ctl_add(chip->card, kctl);
 		if (err < 0)
 			return err;
@@ -1155,6 +1159,8 @@ int babyface_create_trim(struct snd_usb_babyface *chip)
 			return -ENOMEM;
 		strscpy(kctl->id.name, bf_sources[8 + src].name, sizeof(kctl->id.name));
 		strlcat(kctl->id.name, " Stereo Split Switch", sizeof(kctl->id.name));
+		if (!kctl)
+			return -ENOMEM;
 		err = snd_ctl_add(chip->card, kctl);
 		if (err < 0)
 			return err;
@@ -1177,6 +1183,8 @@ int babyface_create_trim(struct snd_usb_babyface *chip)
 			return -ENOMEM;
 		strscpy(kctl->id.name, bf_sources[src].name, sizeof(kctl->id.name));
 		strlcat(kctl->id.name, " Trim Volume", sizeof(kctl->id.name));
+		if (!kctl)
+			return -ENOMEM;
 		err = snd_ctl_add(chip->card, kctl);
 		if (err < 0)
 			return err;
@@ -1733,6 +1741,8 @@ static int bf_cue_put(struct snd_kcontrol *kctl,
 		item = 0;
 
 	guard(mutex)(&chip->mutex);
+	if (chip->shutdown)
+		return -ENODEV;
 	if (item == chip->cue)
 		return 0;
 	old = chip->cue;
@@ -1829,6 +1839,8 @@ static int bf_host_fx_put(struct snd_kcontrol *kctl,
 	int ret;
 
 	guard(mutex)(&chip->mutex);
+	if (chip->shutdown)
+		return -ENODEV;
 	if (on == chip->host_fx)
 		return 0;
 	chip->host_fx = on;
@@ -1864,6 +1876,8 @@ static int bf_eq_record_put(struct snd_kcontrol *kctl,
 	int ret;
 
 	guard(mutex)(&chip->mutex);
+	if (chip->shutdown)
+		return -ENODEV;
 	if (not_recorded == chip->eq_not_recorded)
 		return 0;
 	chip->eq_not_recorded = not_recorded;
@@ -1902,6 +1916,8 @@ static int bf_meter_post_fx_put(struct snd_kcontrol *kctl,
 	int ret;
 
 	guard(mutex)(&chip->mutex);
+	if (chip->shutdown)
+		return -ENODEV;
 	if (on == chip->meter_post_fx)
 		return 0;
 	chip->meter_post_fx = on;
@@ -2130,6 +2146,8 @@ static int bf_dim_level_put(struct snd_kcontrol *kctl,
 		return -EINVAL;
 
 	guard(mutex)(&chip->mutex);
+	if (chip->shutdown)
+		return -ENODEV;
 	if (db * 2 == chip->dim_steps)
 		return 0;
 	old = chip->dim_steps;
@@ -2190,6 +2208,8 @@ static int bf_main_mono_put(struct snd_kcontrol *kctl,
 	int ret;
 
 	guard(mutex)(&chip->mutex);
+	if (chip->shutdown)
+		return -ENODEV;
 	if (on == chip->main_mono)
 		return 0;
 	chip->main_mono = on;
@@ -2278,6 +2298,8 @@ int babyface_create_xwidths(struct snd_usb_babyface *chip)
 		strscpy(kctl->id.name, bf_sources[src].name,
 			sizeof(kctl->id.name));
 		strlcat(kctl->id.name, " Width", sizeof(kctl->id.name));
+		if (!kctl)
+			return -ENOMEM;
 		err = snd_ctl_add(chip->card, kctl);
 		if (err < 0)
 			return err;
@@ -2371,6 +2393,8 @@ static int bf_fxs_put(struct snd_kcontrol *kctl,
 		return -EINVAL;
 
 	guard(mutex)(&chip->mutex);
+	if (chip->shutdown)
+		return -ENODEV;
 	if (nv == chip->fxs[src])
 		return 0;
 	ret = bf_xpoint_write(chip, BF_OUT_FX, src, nv, nv);
@@ -2506,6 +2530,8 @@ static int bf_main_out_put(struct snd_kcontrol *kctl,
 		return -EINVAL;
 
 	guard(mutex)(&chip->mutex);
+	if (chip->shutdown)
+		return -ENODEV;
 	if (item == chip->main_out)
 		return 0;
 	cue = chip->cue;
@@ -2550,6 +2576,8 @@ static int bf_fxr_put(struct snd_kcontrol *kctl,
 		return -EINVAL;
 
 	guard(mutex)(&chip->mutex);
+	if (chip->shutdown)
+		return -ENODEV;
 	if (nv == chip->fxr[out])
 		return 0;
 	ret = bf_fxr_write(chip, out, nv);
@@ -2601,6 +2629,8 @@ int babyface_create_fx_levels(struct snd_usb_babyface *chip)
 		/* "AN1 FX Send", "PB1 FX Send"... */
 		scnprintf(name, sizeof(name), "%s FX Send", bf_sources[i].name);
 		strscpy(kctl->id.name, name, sizeof(kctl->id.name));
+		if (!kctl)
+			return -ENOMEM;
 		err = snd_ctl_add(chip->card, kctl);
 		if (err < 0)
 			return err;
@@ -2619,6 +2649,8 @@ int babyface_create_fx_levels(struct snd_usb_babyface *chip)
 		/* "AN1/2 FX Return", "PH3/4 FX Return"... */
 		scnprintf(name, sizeof(name), "%s FX Return", out_names[i]);
 		strscpy(kctl->id.name, name, sizeof(kctl->id.name));
+		if (!kctl)
+			return -ENOMEM;
 		err = snd_ctl_add(chip->card, kctl);
 		if (err < 0)
 			return err;
@@ -2695,6 +2727,8 @@ int babyface_create_flags(struct snd_usb_babyface *chip)
 		.get = bf_cue_get,
 		.put = bf_cue_put,
 	}, chip);
+	if (!kctl)
+		return -ENOMEM;
 	err = snd_ctl_add(chip->card, kctl);
 	if (err < 0)
 		return err;
@@ -2707,6 +2741,8 @@ int babyface_create_flags(struct snd_usb_babyface *chip)
 		.get = bf_main_out_get,
 		.put = bf_main_out_put,
 	}, chip);
+	if (!kctl)
+		return -ENOMEM;
 	err = snd_ctl_add(chip->card, kctl);
 	if (err < 0)
 		return err;
@@ -2727,10 +2763,12 @@ int babyface_create_flags(struct snd_usb_babyface *chip)
 	kctl = snd_ctl_new1(&(struct snd_kcontrol_new){
 		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
 		.name = "Host FX Switch",
-		.info = bf_switch_info,
+		.info = snd_ctl_boolean_mono_info,
 		.get = bf_host_fx_get,
 		.put = bf_host_fx_put,
 	}, chip);
+	if (!kctl)
+		return -ENOMEM;
 	err = snd_ctl_add(chip->card, kctl);
 	if (err < 0)
 		return err;
@@ -2738,10 +2776,12 @@ int babyface_create_flags(struct snd_usb_babyface *chip)
 	kctl = snd_ctl_new1(&(struct snd_kcontrol_new){
 		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
 		.name = "EQ for Record Switch",
-		.info = bf_switch_info,
+		.info = snd_ctl_boolean_mono_info,
 		.get = bf_eq_record_get,
 		.put = bf_eq_record_put,
 	}, chip);
+	if (!kctl)
+		return -ENOMEM;
 	err = snd_ctl_add(chip->card, kctl);
 	if (err < 0)
 		return err;
@@ -2749,10 +2789,12 @@ int babyface_create_flags(struct snd_usb_babyface *chip)
 	kctl = snd_ctl_new1(&(struct snd_kcontrol_new){
 		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
 		.name = "Meter Post FX Switch",
-		.info = bf_switch_info,
+		.info = snd_ctl_boolean_mono_info,
 		.get = bf_meter_post_fx_get,
 		.put = bf_meter_post_fx_put,
 	}, chip);
+	if (!kctl)
+		return -ENOMEM;
 	err = snd_ctl_add(chip->card, kctl);
 	if (err < 0)
 		return err;
@@ -2803,6 +2845,8 @@ int babyface_create_flags(struct snd_usb_babyface *chip)
 		.get = bf_dim_level_get,
 		.put = bf_dim_level_put,
 	}, chip);
+	if (!kctl)
+		return -ENOMEM;
 	err = snd_ctl_add(chip->card, kctl);
 	if (err < 0)
 		return err;
@@ -2810,10 +2854,12 @@ int babyface_create_flags(struct snd_usb_babyface *chip)
 	kctl = snd_ctl_new1(&(struct snd_kcontrol_new){
 		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
 		.name = "Main Mono Switch",
-		.info = bf_switch_info,
+		.info = snd_ctl_boolean_mono_info,
 		.get = bf_main_mono_get,
 		.put = bf_main_mono_put,
 	}, chip);
+	if (!kctl)
+		return -ENOMEM;
 	err = snd_ctl_add(chip->card, kctl);
 	if (err < 0)
 		return err;
