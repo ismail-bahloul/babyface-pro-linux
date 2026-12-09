@@ -1,4 +1,4 @@
-From e5396a576645d8abac2abddb5aac752edb7e646d Mon Sep 17 00:00:00 2001
+From e1ce70fec934e6364b22e0a3d7ca04757e1ce034 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Isma=C3=AFl=20Bahloul?= <ismail@ismailbahloul.com>
 Date: Wed, 9 Dec 2026 11:40:41 +0100
 Subject: [PATCH v9 5/8] ALSA: usb: babyfacepro: add S3 suspend/resume
@@ -7,12 +7,14 @@ Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit
 
 The device loses its registers across a system suspend.  On suspend,
-let the PCM core suspend the substreams (applications get -ESTRPIPE and
-restart), then kill the session's URBs before cancelling the stream
-work their handlers queue.  On resume, re-run the cold init and replay
-the cached mixer state and flags.  A resume that follows a device reset
-goes through reset_resume instead of a re-probe, so the cached state is
-replayed in place.
+move the card to D3hot, let the PCM core suspend the substreams
+(applications get -ESTRPIPE and restart), then kill the session's URBs
+before cancelling the stream work their handlers queue.  On resume,
+re-run the cold init, replay the cached mixer state and flags, and
+move the card back to D0, also when the resume fails, so that control
+and PCM calls return an error instead of waiting.  A resume that
+follows a device reset goes through reset_resume instead of a re-probe,
+so the cached state is replayed in place.
 
 Autosuspend stays off: the driver does not set supports_autosuspend,
 so the USB core keeps the device awake while the interface is bound.
@@ -21,12 +23,12 @@ Co-developed-by: David Fredman <davfre@gmail.com>
 Signed-off-by: David Fredman <davfre@gmail.com>
 Signed-off-by: Ismaïl Bahloul <ismail@ismailbahloul.com>
 ---
- sound/usb/babyfacepro/babyfacepro.c | 89 ++++++++++++++++++++++++++---
+ sound/usb/babyfacepro/babyfacepro.c | 96 ++++++++++++++++++++++++++---
  sound/usb/babyfacepro/babyfacepro.h |  4 +-
- 2 files changed, 82 insertions(+), 11 deletions(-)
+ 2 files changed, 89 insertions(+), 11 deletions(-)
 
 diff --git a/sound/usb/babyfacepro/babyfacepro.c b/sound/usb/babyfacepro/babyfacepro.c
-index a9e44be..8c37841 100644
+index a7c33ebb4..ccc8b6d53 100644
 --- a/sound/usb/babyfacepro/babyfacepro.c
 +++ b/sound/usb/babyfacepro/babyfacepro.c
 @@ -3,7 +3,8 @@
@@ -94,7 +96,7 @@ index a9e44be..8c37841 100644
  	 * reference while streaming, so an autosuspend request could race
  	 * a live stream.  Disable it explicitly rather than ship an
  	 * untested code path - full autosuspend support (correct
-@@ -1864,6 +1876,62 @@ static void babyface_disconnect(struct usb_interface *intf)
+@@ -1865,6 +1877,69 @@ static void babyface_disconnect(struct usb_interface *intf)
  	snd_card_free_when_closed(chip->card);
  }
  
@@ -102,14 +104,10 @@ index a9e44be..8c37841 100644
 +{
 +	struct snd_usb_babyface *chip = usb_get_intfdata(intf);
 +
-+	struct snd_device *sdev;
-+
 +	if (!chip)
 +		return 0;
-+	list_for_each_entry(sdev, &chip->card->devices, list) {
-+		if (sdev->type == SNDRV_DEV_PCM)
-+			snd_pcm_suspend_all(sdev->device_data);
-+	}
++	snd_power_change_state(chip->card, SNDRV_CTL_POWER_D3hot);
++	snd_pcm_suspend_all(chip->pcm);
 +	/* The URB handlers queue the work: kill them first. */
 +	scoped_guard(mutex, &chip->mutex) {
 +		if (chip->streaming)
@@ -117,6 +115,23 @@ index a9e44be..8c37841 100644
 +	}
 +	cancel_work_sync(&chip->stream_work);
 +	return 0;
++}
++
++/* The register state of a resumed device.  Caller holds chip->mutex. */
++static int bf_resume_locked(struct snd_usb_babyface *chip)
++{
++	int err;
++
++	err = usb_set_interface(chip->dev, BF_IFACE, chip->alt);
++	if (err < 0)
++		return err;
++	err = bf_cold_init(chip);
++	if (err < 0)
++		return err;
++	err = babyface_restore_state(chip);
++	if (err < 0)
++		return err;
++	return bf_state_apply_flags(chip);
 +}
 +
 +static int babyface_resume(struct usb_interface *intf)
@@ -139,25 +154,19 @@ index a9e44be..8c37841 100644
 +	 * fail, and udev's alsactl restore then loads the mixer state
 +	 * stored at the last shutdown over the current one.
 +	 */
-+	guard(mutex)(&chip->mutex);
-+	err = usb_set_interface(chip->dev, BF_IFACE, chip->alt);
-+	if (err < 0)
-+		return err;
-+	err = bf_cold_init(chip);
-+	if (err < 0)
-+		return err;
-+	err = babyface_restore_state(chip);
-+	if (err < 0)
-+		return err;
-+	err = bf_state_apply_flags(chip);
-+
++	scoped_guard(mutex, &chip->mutex)
++		err = bf_resume_locked(chip);
++	/* Back to D0 even on an error, so a control or PCM call fails
++	 * instead of sleeping until the next resume.
++	 */
++	snd_power_change_state(chip->card, SNDRV_CTL_POWER_D0);
 +	return err;
 +}
 +
  static const struct usb_device_id babyface_ids[] = {
  	{ USB_DEVICE(USB_VENDOR_RME, USB_PRODUCT_BABYFACE_PRO_FS) },
  	{ }
-@@ -1874,6 +1942,9 @@ static struct usb_driver babyface_driver = {
+@@ -1875,6 +1950,9 @@ static struct usb_driver babyface_driver = {
  	.name = "snd-usb-babyface-pro",
  	.probe = babyface_probe,
  	.disconnect = babyface_disconnect,
@@ -168,7 +177,7 @@ index a9e44be..8c37841 100644
  };
  
 diff --git a/sound/usb/babyfacepro/babyfacepro.h b/sound/usb/babyfacepro/babyfacepro.h
-index 2fbf7a1..f14ff90 100644
+index 18bc7f005..bd26ff8a8 100644
 --- a/sound/usb/babyfacepro/babyfacepro.h
 +++ b/sound/usb/babyfacepro/babyfacepro.h
 @@ -12,7 +12,7 @@
@@ -180,7 +189,7 @@ index 2fbf7a1..f14ff90 100644
   * babyfacepro-ctl.c holds the ALSA control surface - the hardware
   * mixer.
   *
-@@ -400,7 +400,7 @@ void babyface_pcm_stop_both(struct snd_usb_babyface *chip, snd_pcm_state_t state
+@@ -401,7 +401,7 @@ void babyface_pcm_stop_both(struct snd_usb_babyface *chip, snd_pcm_state_t state
  void babyface_stream_work(struct work_struct *work);
  extern const struct snd_pcm_hw_constraint_list bf_rates_constraint;
  

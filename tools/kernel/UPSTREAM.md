@@ -187,10 +187,11 @@ it as the record of what was actually mailed on 2026-09-02.
 
 ## v9 - DRAFT 2026-12-09, not sent
 
-`patches/v9-*.patch`: v8 plus fixes only, same 8-patch split, still on
-next-20261026. Each fix is folded into the patch that owns its code; the
-driver code at the end of the series equals branch `upstream/v9-code`
-(64b7cd4 plus the fix commits below). The address is now
+`patches/v9-*.patch`: v8 plus fixes only, same 8-patch split, cut with
+git format-patch on sound.git for-next (base-commit 07538242a in the
+cover letter). Each fix is folded into the patch that owns its code;
+the driver code at the end of the series equals branch
+`upstream/v9-code` (64b7cd4 plus the fix commits below). The address is now
 ismail@ismailbahloul.com (From, Signed-off-by, MAINTAINERS, MODULE_AUTHOR);
 the cover letter says so.
 
@@ -202,27 +203,33 @@ shelf sign, shared gain), aef9493 (48V/PAD always written), 9dba270
 bb6b85d (no wIndex low-bit cycling, adapted without Dim Level), 2f1aa55
 (ref level per input), 2be6922 (EQ on its own channel), 9b82bfd (split
 writes nothing). From 93042b5 only the probe comment on the MIDI
-interface.
+interface. Then 3a784c6, ce5d107 and 3e17e4d: the rest of Sashiko's
+v8 review and the classes it found, after the audit against every
+review remark so far (`REVIEW-CHECKLIST.md`).
 
 Left for a follow-up series: 93042b5 MIDI ports, 07079c7 EQ for Record,
 390a97d Dim Level and Main Mono, 24c2d12 FX sends/returns, 933de5f Cue,
 a0a06fa 14-channel PCMs and Host FX, 349f324 Main Out, 5d4369b Meter Post
 FX.
 
-Done on the draft: every intermediate state builds out of tree (clang,
-W=1, no warnings), selftests.sh passes on the final code, checkpatch
---strict has no errors (known notes only), and the driver parts of the
-patches applied in order reproduce `upstream/v9-code`.
+Done on the draft (2026-12-09): the series applies to sound.git
+for-next with plain git apply; each patch builds in that tree with
+clang and W=1 without a warning, and out of tree too; the driver builds
+for i386 with no 64-bit division helper; sparse is clean; selftests.sh
+passes; the tree's checkpatch --strict reports no errors (known notes
+only); the patches applied in order reproduce `upstream/v9-code`.
+get_maintainer.pl --no-git-fallback: Takashi, Jaroslav, linux-sound,
+linux-kernel (plus the doc people on patch 8). The git fallback adds a
+stray name because the local tree is a shallow clone.
 
-Before sending:
-- Cut it again in a current linux-next or sound for-next tree (no local
-  tree exists): the non-driver hunks (MAINTAINERS, Kconfig, Makefile,
-  index.rst) were carried over from v8 by hand, so the MAINTAINERS
-  index line is stale. In-tree W=1 build of each patch, checkpatch,
-  get_maintainer.pl.
+Before sending (see `REVIEW-CHECKLIST.md`, "Before each send"):
+- The seven panel and probe points of Sashiko's v8 review marked OPEN:
+  measure on the unit, then fix or explain each; the cover letter has a
+  DRAFT block for them.
+- Decide on the "Mic 1" control names and on Assisted-by tags.
 - regress.sh --mixer-restore --disconnect-test on the unit with this
-  exact code (touches 48V), plus usbmon checks; fill the two DRAFT
-  blocks of the cover letter.
+  exact code (touches 48V), plus usbmon checks; fill the DRAFT block
+  of the cover letter.
 - Read the series and the cover letter, then git send-email.
 
 ## v4 - SENT 2026-09-14

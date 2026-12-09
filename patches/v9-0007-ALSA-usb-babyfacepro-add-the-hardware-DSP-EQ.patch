@@ -1,4 +1,4 @@
-From 68da6b6c88e2cb7eb1e5c0529510eea275d3fc67 Mon Sep 17 00:00:00 2001
+From a762c223e9c871f1a13c6f2c11d32a34d5e69071 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Isma=C3=AFl=20Bahloul?= <ismail@ismailbahloul.com>
 Date: Wed, 9 Dec 2026 11:40:41 +0100
 Subject: [PATCH v9 7/8] ALSA: usb: babyfacepro: add the hardware DSP EQ
@@ -15,8 +15,9 @@ The coefficients depend on the sample rate, so hw_params re-uploads
 them on a rate change.  The DSP is not part of the register state the
 cold init clears, so resume re-uploads them as well; after a re-probe,
 alsactl restores the EQ controls and their puts re-upload the
-coefficients.  The Q controls start at 1.0, and a band with no gain or
-no Q uploads the identity.
+coefficients.  A failed upload fails hw_params or the resume.  The Q
+controls start at 1.0, and a band with no gain or no Q uploads the
+identity.
 
 Each strip's block goes to its own channel (byte 2, 0-3 for AN1-AN4).
 The high shelf uses the cookbook sign of a1, and the shared output gain
@@ -28,13 +29,13 @@ wrong for this file's signed Q27 math, and 'ang' is the CORDIC angle.
 
 Signed-off-by: Ismaïl Bahloul <ismail@ismailbahloul.com>
 ---
- sound/usb/babyfacepro/babyfacepro-ctl.c | 619 +++++++++++++++++++++++-
- sound/usb/babyfacepro/babyfacepro.c     |  59 ++-
+ sound/usb/babyfacepro/babyfacepro-ctl.c | 629 +++++++++++++++++++++++-
+ sound/usb/babyfacepro/babyfacepro.c     |  30 +-
  sound/usb/babyfacepro/babyfacepro.h     |  25 +-
- 3 files changed, 688 insertions(+), 15 deletions(-)
+ 3 files changed, 681 insertions(+), 3 deletions(-)
 
 diff --git a/sound/usb/babyfacepro/babyfacepro-ctl.c b/sound/usb/babyfacepro/babyfacepro-ctl.c
-index 0fc1ad7..d235ec0 100644
+index dc9b5fcb7..97490060c 100644
 --- a/sound/usb/babyfacepro/babyfacepro-ctl.c
 +++ b/sound/usb/babyfacepro/babyfacepro-ctl.c
 @@ -4,7 +4,8 @@
@@ -47,7 +48,7 @@ index 0fc1ad7..d235ec0 100644
   *
   * See babyfacepro.h for the shared device state and register map,
   * and babyfacepro.c for the core driver (protocol, PCM streaming,
-@@ -3379,3 +3380,619 @@ int babyface_create_panel(struct snd_usb_babyface *chip)
+@@ -3427,3 +3428,629 @@ int babyface_create_panel(struct snd_usb_babyface *chip)
  
  	return 0;
  }
@@ -256,15 +257,15 @@ index 0fc1ad7..d235ec0 100644
 +	f = freq_hz;
 +	switch (slope_db) {
 +	case 6:
-+		f = f * 15267 / 10000;
++		f = div_s64(f * 15267, 10000);
 +		break;
 +
 +	case 18:
-+		f = f * 8061 / 10000;
++		f = div_s64(f * 8061, 10000);
 +		break;
 +
 +	case 24:
-+		f = f * 6977 / 10000;
++		f = div_s64(f * 6977, 10000);
 +		break;
 +	}
 +	word = div64_s64(11508 * f * 11656 + (11656 + f) / 2, 11656 + f);
@@ -374,12 +375,16 @@ index 0fc1ad7..d235ec0 100644
 + * on a mutex likely owned by" itself, hit via regress.sh's rate
 + * sweep).
 + */
-+void bf_eq_reupload(struct snd_usb_babyface *chip)
++int bf_eq_reupload(struct snd_usb_babyface *chip)
 +{
-+	int strip;
++	int strip, err;
 +
-+	for (strip = 0; strip < 4; strip++)
-+		bf_eq_update_strip(chip, strip);
++	for (strip = 0; strip < 4; strip++) {
++		err = bf_eq_update_strip(chip, strip);
++		if (err < 0)
++			return err;
++	}
++	return 0;
 +}
 +
 +#define EQ_STRIP(pv)	((pv) >> 8)
@@ -399,11 +404,8 @@ index 0fc1ad7..d235ec0 100644
 +{
 +	int param = EQ_PARAM(kctl->private_value);
 +
-+	if (param == 0) {
-+		uinfo->type = SNDRV_CTL_ELEM_TYPE_BOOLEAN;
-+		uinfo->count = 1;
-+		return 0;
-+	}
++	if (param == 0)
++		return snd_ctl_boolean_mono_info(kctl, uinfo);
 +	if (param == 1 || param == 2 || param == 3)
 +		return snd_ctl_enum_info(uinfo, 1, 4, bf_eq_type_texts);
 +	if (param == 14)
@@ -500,8 +502,9 @@ index 0fc1ad7..d235ec0 100644
 +	int param = EQ_PARAM(kctl->private_value);
 +	struct bf_eq_channel *e = &chip->eq[strip];
 +	int band = (param - 1) % 3;
-+	s32 nv;
++	long nv;
 +	s32 *v = NULL;
++	s32 old;
 +	int ret = 0;
 +
 +	/* Read from the union member matching the control type: ENUMERATED
@@ -509,9 +512,10 @@ index 0fc1ad7..d235ec0 100644
 +	 * else (BOOL 0, INTEGER) uses .integer.value.
 +	 */
 +	if (param == 1 || param == 2 || param == 3 || param == 14)
-+		nv = (s32)ucontrol->value.enumerated.item[0];
++		nv = min_t(unsigned int, ucontrol->value.enumerated.item[0],
++			   INT_MAX);
 +	else
-+		nv = (s32)ucontrol->value.integer.value[0];
++		nv = ucontrol->value.integer.value[0];
 +
 +	/* Validate against the bounds bf_eq_info() declares.  The ALSA core
 +	 * only checks these when CONFIG_SND_CTL_INPUT_VALIDATION is set, so
@@ -593,19 +597,26 @@ index 0fc1ad7..d235ec0 100644
 +		nv = nv == 0 ? 6 : nv == 1 ? 12 : nv == 2 ? 18 : 24;
 +
 +	guard(mutex)(&chip->mutex);
++	if (chip->shutdown)
++		return -ENODEV;
 +	if (param == 0) {
 +		if (e->on != !!nv) {
 +			e->on = !!nv;
 +			ret = bf_eq_update_strip(chip, strip);
-+			if (ret < 0)
++			if (ret < 0) {
++				e->on = !nv;
 +				return ret;
++			}
 +			ret = 1;
 +		}
 +	} else if (v && *v != nv) {
++		old = *v;
 +		*v = nv;
 +		ret = bf_eq_update_strip(chip, strip);
-+		if (ret < 0)
++		if (ret < 0) {
++			*v = old;
 +			return ret;
++		}
 +		ret = 1;
 +	}
 +	return ret;
@@ -668,19 +679,21 @@ index 0fc1ad7..d235ec0 100644
 +	return 0;
 +}
 diff --git a/sound/usb/babyfacepro/babyfacepro.c b/sound/usb/babyfacepro/babyfacepro.c
-index f45ca1a..2aea866 100644
+index 23ab3eeee..5d637803a 100644
 --- a/sound/usb/babyfacepro/babyfacepro.c
 +++ b/sound/usb/babyfacepro/babyfacepro.c
-@@ -1242,6 +1242,8 @@ static int babyface_pcm_hw_params(struct snd_pcm_substream *subs,
+@@ -1242,6 +1242,10 @@ static int babyface_pcm_hw_params(struct snd_pcm_substream *subs,
  		new_rate = true;
  		chip->alt = r->alt;
  		chip->frame_bytes = r->frame_bytes;
 +		/* The DSP EQ coefficients depend on fs: re-upload. */
-+		bf_eq_reupload(chip);
++		ret = bf_eq_reupload(chip);
++		if (ret < 0)
++			return ret;
  		dev_dbg(&chip->dev->dev, "rate %u Hz (alt %u)\n",
  			chip->rate, chip->alt);
  	}
-@@ -1744,6 +1746,8 @@ static int babyface_probe(struct usb_interface *intf,
+@@ -1744,6 +1748,8 @@ static int babyface_probe(struct usb_interface *intf,
  		}
  	}
  
@@ -689,7 +702,7 @@ index f45ca1a..2aea866 100644
  	/* The 0x16 clear zeroed the mixer registers: apply the factory
  	 * default routing to keep the outputs live out of the box.  alsactl
  	 * restores the user's settings once the card is registered.
-@@ -1760,6 +1764,7 @@ static int babyface_probe(struct usb_interface *intf,
+@@ -1760,6 +1766,7 @@ static int babyface_probe(struct usb_interface *intf,
  		dev_err(&intf->dev, "flag restore failed: %d\n", err);
  		goto error;
  	}
@@ -697,7 +710,7 @@ index f45ca1a..2aea866 100644
  	/* Keep the allocation size independent of the active USB mode. */
  	urbsize = BF_WORDS_PER_FRAME * sizeof(u32) * chip->frames_per_urb;
  	chip->urbs_in = kcalloc(chip->nurbs, sizeof(*chip->urbs_in), GFP_KERNEL);
-@@ -1855,6 +1860,20 @@ static int babyface_probe(struct usb_interface *intf,
+@@ -1856,6 +1863,20 @@ static int babyface_probe(struct usb_interface *intf,
  	 */
  	chip->reprobe = bf_seen_before(dev);
  
@@ -718,24 +731,11 @@ index f45ca1a..2aea866 100644
  	err = snd_card_register(chip->card);
  	if (err < 0) {
  		dev_err(&intf->dev, "snd_card_register failed: %d\n", err);
-@@ -1946,6 +1965,31 @@ static int babyface_suspend(struct usb_interface *intf, pm_message_t message)
- 	return 0;
- }
- 
-+/* The register state of a resumed device.  Caller holds chip->mutex. */
-+static int bf_resume_locked(struct snd_usb_babyface *chip)
-+{
-+	int err;
-+
-+	err = usb_set_interface(chip->dev, BF_IFACE, chip->alt);
-+	if (err < 0)
-+		return err;
-+	err = bf_cold_init(chip);
-+	if (err < 0)
-+		return err;
-+	err = babyface_restore_state(chip);
-+	if (err < 0)
-+		return err;
+@@ -1957,7 +1978,14 @@ static int bf_resume_locked(struct snd_usb_babyface *chip)
+ 	err = babyface_restore_state(chip);
+ 	if (err < 0)
+ 		return err;
+-	return bf_state_apply_flags(chip);
 +	err = bf_state_apply_flags(chip);
 +	if (err < 0)
 +		return err;
@@ -743,37 +743,12 @@ index f45ca1a..2aea866 100644
 +	 * are not part of the register state re-applied above, so re-send
 +	 * them.
 +	 */
-+	bf_eq_reupload(chip);
-+	return 0;
-+}
-+
++	return bf_eq_reupload(chip);
+ }
+ 
  static int babyface_resume(struct usb_interface *intf)
- {
- 	struct snd_usb_babyface *chip = usb_get_intfdata(intf);
-@@ -1966,19 +2010,8 @@ static int babyface_resume(struct usb_interface *intf)
- 	 * fail, and udev's alsactl restore then loads the mixer state
- 	 * stored at the last shutdown over the current one.
- 	 */
--	mutex_lock(&chip->mutex);
--	err = usb_set_interface(chip->dev, BF_IFACE, chip->alt);
--	if (err < 0)
--		goto out;
--	err = bf_cold_init(chip);
--	if (err < 0)
--		goto out;
--	err = babyface_restore_state(chip);
--	if (err < 0)
--		goto out;
--	err = bf_state_apply_flags(chip);
--out:
--	mutex_unlock(&chip->mutex);
-+	scoped_guard(mutex, &chip->mutex)
-+		err = bf_resume_locked(chip);
- 	if (!err)
- 		babyface_panel_start(chip);
- 	return err;
 diff --git a/sound/usb/babyfacepro/babyfacepro.h b/sound/usb/babyfacepro/babyfacepro.h
-index 9476fa5..507ac70 100644
+index c550c7355..b202afaad 100644
 --- a/sound/usb/babyfacepro/babyfacepro.h
 +++ b/sound/usb/babyfacepro/babyfacepro.h
 @@ -14,7 +14,7 @@
@@ -806,7 +781,7 @@ index 9476fa5..507ac70 100644
 +
  struct snd_usb_babyface {
  	struct snd_card *card;
- 	struct usb_device *dev;
+ 	struct snd_pcm *pcm;
 @@ -494,6 +509,9 @@ struct snd_usb_babyface {
  	struct snd_kcontrol *panel_select_kctl[3]; /* per IN pair, likewise */
  	struct snd_kcontrol *dim_press_kctl;
@@ -823,7 +798,7 @@ index 9476fa5..507ac70 100644
  void babyface_panel_work(struct work_struct *work);
 +void bf_eq_band_words(s32 *w, int type, s32 freq_hz, s32 q100,
 +		      s32 gain_x10, s32 fs);
-+void bf_eq_reupload(struct snd_usb_babyface *chip);
++int bf_eq_reupload(struct snd_usb_babyface *chip);
 +void bf_eq_defaults(struct snd_usb_babyface *chip);
 +int babyface_create_eq(struct snd_usb_babyface *chip);
  

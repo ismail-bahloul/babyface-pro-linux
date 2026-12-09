@@ -1,4 +1,4 @@
-From 6dafbd1ebb9cf5b978976a85b9fc66aa60100b31 Mon Sep 17 00:00:00 2001
+From 0fdd4080fc74f5564ea413bb6be167b9f9f4ff04 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Isma=C3=AFl=20Bahloul?= <ismail@ismailbahloul.com>
 Date: Wed, 9 Dec 2026 11:40:41 +0100
 Subject: [PATCH v9 8/8] Documentation: sound: add the Babyface Pro
@@ -19,14 +19,14 @@ not restating what the code comments already say inline.
 
 Signed-off-by: Ismaïl Bahloul <ismail@ismailbahloul.com>
 ---
- Documentation/sound/cards/babyface-pro.rst | 218 +++++++++++++++++++++++++++++++
+ Documentation/sound/cards/babyface-pro.rst | 218 +++++++++++++++++++++
  Documentation/sound/cards/index.rst        |   1 +
  2 files changed, 219 insertions(+)
  create mode 100644 Documentation/sound/cards/babyface-pro.rst
 
 diff --git a/Documentation/sound/cards/babyface-pro.rst b/Documentation/sound/cards/babyface-pro.rst
 new file mode 100644
-index 0000000..2b79a52
+index 000000000..2b79a52d9
 --- /dev/null
 +++ b/Documentation/sound/cards/babyface-pro.rst
 @@ -0,0 +1,218 @@

@@ -1,4 +1,4 @@
-From c4a1395dfb1bd4cef768c04567358f67377a27bd Mon Sep 17 00:00:00 2001
+From 22d142ee131f104db79e7bf1943659198c14d273 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Isma=C3=AFl=20Bahloul?= <ismail@ismailbahloul.com>
 Date: Wed, 9 Dec 2026 11:40:41 +0100
 Subject: [PATCH v9 1/8] ALSA: usb: add RME Babyface Pro driver core (probe,
@@ -89,18 +89,18 @@ Signed-off-by: Ismaïl Bahloul <ismail@ismailbahloul.com>
  sound/usb/Kconfig                   |   17 +
  sound/usb/Makefile                  |    2 +-
  sound/usb/babyfacepro/Makefile      |    4 +
- sound/usb/babyfacepro/babyfacepro.c | 1684 +++++++++++++++++++++++++++++++++++++
- sound/usb/babyfacepro/babyfacepro.h |  188 +++++
- 6 files changed, 1900 insertions(+), 1 deletion(-)
+ sound/usb/babyfacepro/babyfacepro.c | 1685 +++++++++++++++++++++++++++
+ sound/usb/babyfacepro/babyfacepro.h |  189 +++
+ 6 files changed, 1902 insertions(+), 1 deletion(-)
  create mode 100644 sound/usb/babyfacepro/Makefile
  create mode 100644 sound/usb/babyfacepro/babyfacepro.c
  create mode 100644 sound/usb/babyfacepro/babyfacepro.h
 
 diff --git a/MAINTAINERS b/MAINTAINERS
-index fcff12847..378f528c6 100644
+index 2ce1f5b71..7ebfaadba 100644
 --- a/MAINTAINERS
 +++ b/MAINTAINERS
-@@ -24246,6 +24246,12 @@ F:	include/dt-bindings/power/thead,th1520-power.h
+@@ -24321,6 +24321,12 @@ F:	include/dt-bindings/power/thead,th1520-power.h
  F:	include/dt-bindings/reset/thead,th1520-reset.h
  F:	include/linux/firmware/thead/thead,th1520-aon.h
  
@@ -154,7 +154,7 @@ index 2e842dcc7..5a5ef7d88 100644
  obj-$(CONFIG_SND_USB_LINE6)	+= line6/
 diff --git a/sound/usb/babyfacepro/Makefile b/sound/usb/babyfacepro/Makefile
 new file mode 100644
-index 0000000..5adc6d4
+index 000000000..5adc6d474
 --- /dev/null
 +++ b/sound/usb/babyfacepro/Makefile
 @@ -0,0 +1,4 @@
@@ -164,10 +164,10 @@ index 0000000..5adc6d4
 +obj-$(CONFIG_SND_USB_BABYFACE_PRO) += snd-usb-babyface-pro.o
 diff --git a/sound/usb/babyfacepro/babyfacepro.c b/sound/usb/babyfacepro/babyfacepro.c
 new file mode 100644
-index 0000000..f4e1c3d
+index 000000000..8b7ca9e9e
 --- /dev/null
 +++ b/sound/usb/babyfacepro/babyfacepro.c
-@@ -0,0 +1,1684 @@
+@@ -0,0 +1,1685 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * RME Babyface Pro / Pro FS - proprietary-mode USB audio driver
@@ -1746,6 +1746,7 @@ index 0000000..f4e1c3d
 +		goto error;
 +	}
 +	pcm->private_data = chip;
++	chip->pcm = pcm;
 +	strscpy(pcm->name, "Babyface Pro", sizeof(pcm->name));
 +	snd_pcm_set_ops(pcm, SNDRV_PCM_STREAM_PLAYBACK, &babyface_pcm_ops);
 +	snd_pcm_set_ops(pcm, SNDRV_PCM_STREAM_CAPTURE, &babyface_pcm_ops);
@@ -1854,10 +1855,10 @@ index 0000000..f4e1c3d
 +MODULE_LICENSE("GPL");
 diff --git a/sound/usb/babyfacepro/babyfacepro.h b/sound/usb/babyfacepro/babyfacepro.h
 new file mode 100644
-index 0000000..328e1f3
+index 000000000..55a8a4dda
 --- /dev/null
 +++ b/sound/usb/babyfacepro/babyfacepro.h
-@@ -0,0 +1,188 @@
+@@ -0,0 +1,189 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * RME Babyface Pro / Pro FS - proprietary-mode USB audio driver
@@ -1976,6 +1977,7 @@ index 0000000..328e1f3
 +
 +struct snd_usb_babyface {
 +	struct snd_card *card;
++	struct snd_pcm *pcm;
 +	struct usb_device *dev;
 +	struct usb_interface *iface;
 +

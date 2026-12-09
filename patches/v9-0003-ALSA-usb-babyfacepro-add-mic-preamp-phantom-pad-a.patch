@@ -1,4 +1,4 @@
-From 9a83a573f416734d1b5723abb73e81afb9c7feca Mon Sep 17 00:00:00 2001
+From caffae50d63fa0122b7a7f41a77d1f96b1e0caed Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Isma=C3=AFl=20Bahloul?= <ismail@ismailbahloul.com>
 Date: Wed, 9 Dec 2026 11:40:41 +0100
 Subject: [PATCH v9 3/8] ALSA: usb: babyfacepro: add mic preamp, phantom/pad
@@ -34,16 +34,16 @@ Co-developed-by: David Fredman <davfre@gmail.com>
 Signed-off-by: David Fredman <davfre@gmail.com>
 Signed-off-by: Ismaïl Bahloul <ismail@ismailbahloul.com>
 ---
- sound/usb/babyfacepro/babyfacepro-ctl.c | 650 +++++++++++++++++++++++-
+ sound/usb/babyfacepro/babyfacepro-ctl.c | 644 +++++++++++++++++++++++-
  sound/usb/babyfacepro/babyfacepro.c     |  62 ++-
  sound/usb/babyfacepro/babyfacepro.h     |  81 +++
- 3 files changed, 790 insertions(+), 3 deletions(-)
+ 3 files changed, 784 insertions(+), 3 deletions(-)
 
 diff --git a/sound/usb/babyfacepro/babyfacepro-ctl.c b/sound/usb/babyfacepro/babyfacepro-ctl.c
-index 61fe6aa..16091d4 100644
+index 2095db588..095d577f0 100644
 --- a/sound/usb/babyfacepro/babyfacepro-ctl.c
 +++ b/sound/usb/babyfacepro/babyfacepro-ctl.c
-@@ -456,6 +456,40 @@ static u16 bf_xpoint_top(int src)
+@@ -446,6 +446,40 @@ static u16 bf_xpoint_top(int src)
  	return src < BF_SRC_STEREO ? BF_FADER_TOP : BF_FADER_STEREO_TOP;
  }
  
@@ -84,7 +84,7 @@ index 61fe6aa..16091d4 100644
  /* Write a crosspoint slot on the wire: the pair's block of the map, see
   * BF_REG_XPOINT_BASE_L.
   *
-@@ -480,10 +514,14 @@ int bf_xpoint_write(struct snd_usb_babyface *chip, int out, int src,
+@@ -470,10 +504,14 @@ int bf_xpoint_write(struct snd_usb_babyface *chip, int out, int src,
  	u16 base_r = BF_REG_XPOINT_BASE_R + BF_REG_XPOINT_STRIDE * out;
  	int ret;
  
@@ -101,7 +101,7 @@ index 61fe6aa..16091d4 100644
  }
  
  static int bf_xpoint_info(struct snd_kcontrol *kctl,
-@@ -629,3 +667,611 @@ int babyface_create_masters(struct snd_usb_babyface *chip)
+@@ -624,3 +662,605 @@ int babyface_create_masters(struct snd_usb_babyface *chip)
  
  	return 0;
  }
@@ -172,16 +172,6 @@ index 61fe6aa..16091d4 100644
 +	return ret;
 +}
 +
-+static int bf_phase_info(struct snd_kcontrol *kctl,
-+			 struct snd_ctl_elem_info *uinfo)
-+{
-+	uinfo->type = SNDRV_CTL_ELEM_TYPE_BOOLEAN;
-+	uinfo->count = 1;
-+	uinfo->value.integer.min = 0;
-+	uinfo->value.integer.max = 1;
-+	return 0;
-+}
-+
 +static int bf_phase_get(struct snd_kcontrol *kctl,
 +			struct snd_ctl_elem_value *ucontrol)
 +{
@@ -201,6 +191,8 @@ index 61fe6aa..16091d4 100644
 +	int ret = 0;
 +
 +	guard(mutex)(&chip->mutex);
++	if (chip->shutdown)
++		return -ENODEV;
 +	if (invert == chip->phase[mic])
 +		return 0;
 +	ret = bf_phase_apply(chip, mic, invert);
@@ -243,6 +235,8 @@ index 61fe6aa..16091d4 100644
 +	bool split = ucontrol->value.integer.value[0];
 +
 +	guard(mutex)(&chip->mutex);
++	if (chip->shutdown)
++		return -ENODEV;
 +	if (split == chip->split[pb])
 +		return 0;
 +	chip->split[pb] = split;
@@ -325,6 +319,8 @@ index 61fe6aa..16091d4 100644
 +	scoped_guard(mutex, &chip->mutex) {
 +		int old = chip->trim[mic];
 +
++		if (chip->shutdown)
++			return -ENODEV;
 +		if (db == old)
 +			return 0;
 +		/* One value per pair, so both channels of the pair change:
@@ -367,7 +363,7 @@ index 61fe6aa..16091d4 100644
 +			.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
 +			.name = "Phase Switch",
 +			.index = src,
-+			.info = bf_phase_info,
++			.info = snd_ctl_boolean_mono_info,
 +			.get = bf_phase_get,
 +			.put = bf_phase_put,
 +			.private_value = src,
@@ -386,7 +382,7 @@ index 61fe6aa..16091d4 100644
 +			.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
 +			.name = "Stereo Split Switch",
 +			.index = src,
-+			.info = bf_phase_info, /* plain boolean, same shape */
++			.info = snd_ctl_boolean_mono_info,
 +			.get = bf_split_get,
 +			.put = bf_split_put,
 +			.private_value = src,
@@ -425,16 +421,6 @@ index 61fe6aa..16091d4 100644
 +	return 0;
 +}
 +
-+static int bf_bool_info(struct snd_kcontrol *kctl,
-+			struct snd_ctl_elem_info *uinfo)
-+{
-+	uinfo->type = SNDRV_CTL_ELEM_TYPE_BOOLEAN;
-+	uinfo->count = 1;
-+	uinfo->value.integer.min = 0;
-+	uinfo->value.integer.max = 1;
-+	return 0;
-+}
-+
 +static int bf_phantom_get(struct snd_kcontrol *kctl,
 +			  struct snd_ctl_elem_value *ucontrol)
 +{
@@ -456,6 +442,8 @@ index 61fe6aa..16091d4 100644
 +	int ret = 0;
 +
 +	guard(mutex)(&chip->mutex);
++	if (chip->shutdown)
++		return -ENODEV;
 +	cur = !!(chip->preamp & bit);
 +	old = chip->preamp;
 +	/* Send the state even when the cache already agrees: the cache can
@@ -516,6 +504,8 @@ index 61fe6aa..16091d4 100644
 +		return -EINVAL;
 +
 +	guard(mutex)(&chip->mutex);
++	if (chip->shutdown)
++		return -ENODEV;
 +	if ((int)item[0] == chip->ref_level[0] &&
 +	    (int)item[1] == chip->ref_level[1])
 +		return 0;
@@ -609,7 +599,7 @@ index 61fe6aa..16091d4 100644
 +{
 +	struct snd_usb_babyface *chip = snd_kcontrol_chip(kctl);
 +	int mic = kctl->private_value;
-+	int db = ucontrol->value.integer.value[0];
++	long db = ucontrol->value.integer.value[0];
 +	u8 raw;
 +	int ret = 0;
 +
@@ -617,6 +607,8 @@ index 61fe6aa..16091d4 100644
 +		return -EINVAL;
 +
 +	guard(mutex)(&chip->mutex);
++	if (chip->shutdown)
++		return -ENODEV;
 +	if (db == chip->gain[mic])
 +		return 0;
 +	raw = bf_gain_raw(mic, db);
@@ -650,7 +642,7 @@ index 61fe6aa..16091d4 100644
 +			.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
 +			.name = "Phantom Power Mic 1",
 +			.index = i,
-+			.info = bf_bool_info,
++			.info = snd_ctl_boolean_mono_info,
 +			.get = bf_phantom_get,
 +			.put = bf_phantom_put,
 +			.private_value = bit,
@@ -669,7 +661,7 @@ index 61fe6aa..16091d4 100644
 +			.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
 +			.name = "Pad Mic 1",
 +			.index = i,
-+			.info = bf_bool_info,
++			.info = snd_ctl_boolean_mono_info,
 +			.get = bf_phantom_get,
 +			.put = bf_phantom_put,
 +			.private_value = bit,
@@ -688,6 +680,8 @@ index 61fe6aa..16091d4 100644
 +		.get = bf_reflevel_get,
 +		.put = bf_reflevel_put,
 +	}, chip);
++	if (!kctl)
++		return -ENOMEM;
 +	err = snd_ctl_add(chip->card, kctl);
 +	if (err < 0)
 +		return err;
@@ -714,7 +708,7 @@ index 61fe6aa..16091d4 100644
 +	return 0;
 +}
 diff --git a/sound/usb/babyfacepro/babyfacepro.c b/sound/usb/babyfacepro/babyfacepro.c
-index 528d389..4513692 100644
+index 44d44ec3d..d1c11517e 100644
 --- a/sound/usb/babyfacepro/babyfacepro.c
 +++ b/sound/usb/babyfacepro/babyfacepro.c
 @@ -255,7 +255,21 @@ int bf_cold_init(struct snd_usb_babyface *chip)
@@ -800,7 +794,7 @@ index 528d389..4513692 100644
  
  	/* The 0x16 clear zeroed the mixer registers: apply the factory
  	 * default routing to keep the outputs live out of the box.  alsactl
-@@ -1648,6 +1696,18 @@ static int babyface_probe(struct usb_interface *intf,
+@@ -1649,6 +1697,18 @@ static int babyface_probe(struct usb_interface *intf,
  		goto error;
  	}
  
@@ -820,7 +814,7 @@ index 528d389..4513692 100644
  	if (err < 0) {
  		dev_err(&intf->dev, "snd_card_register failed: %d\n", err);
 diff --git a/sound/usb/babyfacepro/babyfacepro.h b/sound/usb/babyfacepro/babyfacepro.h
-index 6a7e75f..f9c9e68 100644
+index 2d80fbb00..be3b19a12 100644
 --- a/sound/usb/babyfacepro/babyfacepro.h
 +++ b/sound/usb/babyfacepro/babyfacepro.h
 @@ -119,6 +119,52 @@
@@ -876,7 +870,7 @@ index 6a7e75f..f9c9e68 100644
  /* Register addresses (masters + crosspoint matrix). */
  #define BF_REG_MASTER_16		0x03e0	/* + 2*out (bReq 0x12) */
  #define BF_REG_MASTER_8			0x0004	/* + 2*out (bReq 0x1a) */
-@@ -272,6 +318,34 @@ struct snd_usb_babyface {
+@@ -273,6 +319,34 @@ struct snd_usb_babyface {
  	u16 master[6][2];		/* cached masters, in BF_MASTER_STEP_* */
  	bool muted[6];
  	u16 xpoint[6][14][2];		/* cached crosspoints (out, src, L/R) */
@@ -911,7 +905,7 @@ index 6a7e75f..f9c9e68 100644
  };
  
  struct bf_rate {
-@@ -310,6 +384,13 @@ int bf_xpoint_write(struct snd_usb_babyface *chip, int out, int src,
+@@ -311,6 +385,13 @@ int bf_xpoint_write(struct snd_usb_babyface *chip, int out, int src,
  		    u16 l, u16 r);
  int babyface_create_masters(struct snd_usb_babyface *chip);
  int babyface_create_xpoints(struct snd_usb_babyface *chip);

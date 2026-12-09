@@ -1,4 +1,4 @@
-From df69578300574fff7e215f0862ed497f8a81321f Mon Sep 17 00:00:00 2001
+From 9c8fee8b1931c12083dce22960491f1ab4e503b7 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Isma=C3=AFl=20Bahloul?= <ismail@ismailbahloul.com>
 Date: Wed, 9 Dec 2026 11:40:41 +0100
 Subject: [PATCH v9 2/8] ALSA: usb: babyfacepro: add output masters and
@@ -43,14 +43,14 @@ Signed-off-by: David Fredman <davfre@gmail.com>
 Signed-off-by: Ismaïl Bahloul <ismail@ismailbahloul.com>
 ---
  sound/usb/babyfacepro/Makefile          |   2 +-
- sound/usb/babyfacepro/babyfacepro-ctl.c | 631 ++++++++++++++++++++++++
+ sound/usb/babyfacepro/babyfacepro-ctl.c | 626 ++++++++++++++++++++++++
  sound/usb/babyfacepro/babyfacepro.c     |  60 ++-
  sound/usb/babyfacepro/babyfacepro.h     | 131 ++++-
- 4 files changed, 821 insertions(+), 3 deletions(-)
+ 4 files changed, 816 insertions(+), 3 deletions(-)
  create mode 100644 sound/usb/babyfacepro/babyfacepro-ctl.c
 
 diff --git a/sound/usb/babyfacepro/Makefile b/sound/usb/babyfacepro/Makefile
-index 5adc6d4..a50647a 100644
+index 5adc6d474..a50647a06 100644
 --- a/sound/usb/babyfacepro/Makefile
 +++ b/sound/usb/babyfacepro/Makefile
 @@ -1,4 +1,4 @@
@@ -61,10 +61,10 @@ index 5adc6d4..a50647a 100644
  obj-$(CONFIG_SND_USB_BABYFACE_PRO) += snd-usb-babyface-pro.o
 diff --git a/sound/usb/babyfacepro/babyfacepro-ctl.c b/sound/usb/babyfacepro/babyfacepro-ctl.c
 new file mode 100644
-index 0000000..61fe6aa
+index 000000000..2095db588
 --- /dev/null
 +++ b/sound/usb/babyfacepro/babyfacepro-ctl.c
-@@ -0,0 +1,631 @@
+@@ -0,0 +1,626 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * RME Babyface Pro / Pro FS - proprietary-mode USB audio driver
@@ -216,7 +216,7 @@ index 0000000..61fe6aa
 + * every output at unity (the earlier default) summed a live mic or line
 + * input straight into the main out and the headphones the moment the
 + * module loaded, before alsa-restore had a chance to put the user's own
-+ * levels back - the feedback/level hazard issue #4 raised, and the "mic
++ * levels back - a feedback and level hazard a user reported, and the "mic
 + * audible in the phones" surprise.  The failure is asymmetric: a
 + * default that is too quiet is turned up in a second, one that is too
 + * loud cannot be taken back.
@@ -235,7 +235,7 @@ index 0000000..61fe6aa
 + * a downstream device could infer.  They keep TotalMix's own 0 dB
 + * default (raised 2026-09-15 after David Fredman pointed out the
 + * blanket -20 dB reached them too, on his report of the AN1/2/PH3/4
-+ * default - issue #4).
++ * default).
 + */
 +int babyface_write_default_mixer(struct snd_usb_babyface *chip)
 +{
@@ -396,6 +396,8 @@ index 0000000..61fe6aa
 +	r = nr;
 +
 +	guard(mutex)(&chip->mutex);
++	if (chip->shutdown)
++		return -ENODEV;
 +	if (l == chip->master[out][0] && r == chip->master[out][1])
 +		return 0;
 +
@@ -427,19 +429,6 @@ index 0000000..61fe6aa
 +	return 1;
 +}
 +
-+static int bf_mute_info(struct snd_kcontrol *kctl,
-+			struct snd_ctl_elem_info *uinfo)
-+{
-+	uinfo->type = SNDRV_CTL_ELEM_TYPE_BOOLEAN;
-+	/* One switch for the pair: bf_mute_put() writes both channels
-+	 * together, so a count of 2 would silently ignore value[1].
-+	 */
-+	uinfo->count = 1;
-+	uinfo->value.integer.min = 0;
-+	uinfo->value.integer.max = 1;
-+	return 0;
-+}
-+
 +static int bf_mute_get(struct snd_kcontrol *kctl,
 +		       struct snd_ctl_elem_value *ucontrol)
 +{
@@ -448,7 +437,6 @@ index 0000000..61fe6aa
 +
 +	/* ALSA convention: 1 = enabled (sound on) = not muted. */
 +	ucontrol->value.integer.value[0] = !chip->muted[out];
-+	ucontrol->value.integer.value[1] = !chip->muted[out];
 +	return 0;
 +}
 +
@@ -461,6 +449,8 @@ index 0000000..61fe6aa
 +	int ret = 0;
 +
 +	guard(mutex)(&chip->mutex);
++	if (chip->shutdown)
++		return -ENODEV;
 +	if (muted == chip->muted[out])
 +		return 0;
 +
@@ -597,6 +587,8 @@ index 0000000..61fe6aa
 +	r = nr;
 +
 +	guard(mutex)(&chip->mutex);
++	if (chip->shutdown)
++		return -ENODEV;
 +	if (l == chip->xpoint[out][src][0] && r == chip->xpoint[out][src][1])
 +		return 0;
 +
@@ -675,11 +667,14 @@ index 0000000..61fe6aa
 +			return err;
 +		chip->master_kctl[i] = kctl;
 +
++		/* One switch for the pair: bf_mute_put() mutes both channels
++		 * together.
++		 */
 +		kctl = snd_ctl_new1(&(struct snd_kcontrol_new){
 +			.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
 +			.name = out_names[i],
 +			.index = i,
-+			.info = bf_mute_info,
++			.info = snd_ctl_boolean_mono_info,
 +			.get = bf_mute_get,
 +			.put = bf_mute_put,
 +			.private_value = i,
@@ -697,7 +692,7 @@ index 0000000..61fe6aa
 +	return 0;
 +}
 diff --git a/sound/usb/babyfacepro/babyfacepro.c b/sound/usb/babyfacepro/babyfacepro.c
-index f4e1c3d..528d389 100644
+index 8b7ca9e9e..44d44ec3d 100644
 --- a/sound/usb/babyfacepro/babyfacepro.c
 +++ b/sound/usb/babyfacepro/babyfacepro.c
 @@ -5,7 +5,8 @@
@@ -769,7 +764,7 @@ index f4e1c3d..528d389 100644
  	/* Keep the allocation size independent of the active USB mode. */
  	urbsize = BF_WORDS_PER_FRAME * sizeof(u32) * chip->frames_per_urb;
  	chip->urbs_in = kcalloc(chip->nurbs, sizeof(*chip->urbs_in), GFP_KERNEL);
-@@ -1590,6 +1636,18 @@ static int babyface_probe(struct usb_interface *intf,
+@@ -1591,6 +1637,18 @@ static int babyface_probe(struct usb_interface *intf,
  		goto error;
  	}
  
@@ -789,7 +784,7 @@ index f4e1c3d..528d389 100644
  	if (err < 0) {
  		dev_err(&intf->dev, "snd_card_register failed: %d\n", err);
 diff --git a/sound/usb/babyfacepro/babyfacepro.h b/sound/usb/babyfacepro/babyfacepro.h
-index 328e1f3..6a7e75f 100644
+index 55a8a4dda..2d80fbb00 100644
 --- a/sound/usb/babyfacepro/babyfacepro.h
 +++ b/sound/usb/babyfacepro/babyfacepro.h
 @@ -11,7 +11,10 @@
@@ -829,7 +824,7 @@ index 328e1f3..6a7e75f 100644
 + *	right side = 0x001a + 0x34 * pair + idx_r		(bReq 0x12)
 + *
 + * Measured on a Pro FS through the six digital loopbacks (2026-10-26, and
-+ * issue #31 from captures of RME's driver): the block at 0x0034 feeds
++ * captures of RME's own driver): the block at 0x0034 feeds
 + * PH3/4, 0x0068 AS1/2, 0x009c ADAT3/4, 0x00d0 ADAT5/6, 0x0104 ADAT7/8 and
 + * 0x0138 the FX send.  AN1/2 is the block at 0x0000, the one this file
 + * used to call the "low map": it is not a layer beside a standard map but
@@ -921,8 +916,8 @@ index 328e1f3..6a7e75f 100644
 +
  struct snd_usb_babyface {
  	struct snd_card *card;
- 	struct usb_device *dev;
-@@ -161,6 +266,12 @@ struct snd_usb_babyface {
+ 	struct snd_pcm *pcm;
+@@ -162,6 +267,12 @@ struct snd_usb_babyface {
  	 */
  	ktime_t in_done;
  	unsigned int out_inflight;
@@ -935,7 +930,7 @@ index 328e1f3..6a7e75f 100644
  };
  
  struct bf_rate {
-@@ -186,3 +297,21 @@ void babyface_stream_kill(struct snd_usb_babyface *chip);
+@@ -187,3 +298,21 @@ void babyface_stream_kill(struct snd_usb_babyface *chip);
  void babyface_pcm_stop_both(struct snd_usb_babyface *chip, snd_pcm_state_t state);
  void babyface_stream_work(struct work_struct *work);
  extern const struct snd_pcm_hw_constraint_list bf_rates_constraint;

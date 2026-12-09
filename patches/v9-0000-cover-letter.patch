@@ -10,9 +10,9 @@ Hi Takashi,
 
 This is v9 of the RME Babyface Pro proprietary-mode driver.  The split
 is unchanged from v5 (core, masters and crosspoints, preamp, routing
-flags, suspend/resume, front panel, DSP EQ, design document), and the
-series is still based on next-20261026, so this is again a fix round,
-not a rebase.
+flags, suspend/resume, front panel, DSP EQ, design document).  The
+series is now based on the sound tree's for-next (base-commit below);
+the rebase only moved the context of the MAINTAINERS hunk.
 
 Most of it comes from new USB captures of TotalMix FX, made with
 usbmon on a unit passed through to a Windows VM, and from a user's
@@ -96,13 +96,29 @@ Changes since v8:
    it feeds.  The replay helper, bf_state_apply_flags(), now arrives in
    this patch, where the first state it replays does.
 
- - Suspend/resume (patch 5).  The autosuspend change above; it also
-   inherits the replay changes of patches 3 and 4, which drop the
-   separate Trim and MS replays.
+ - Controls (patches 2 to 4, 6 and 7).  Every put returns -ENODEV once
+   the device is gone, as hw_params() does.  The mute and loopback
+   switches have one value and their get no longer writes a second
+   one; the boolean controls use snd_ctl_boolean_mono_info().  Every
+   snd_ctl_new1() result is checked.
+
+ - Suspend/resume (patch 5).  Suspend moves the card to D3hot and
+   suspends the PCM kept at probe, instead of walking card->devices;
+   resume moves it back to D0, also when it fails, so a client gets an
+   error instead of waiting.  The register replay is a helper called
+   under scoped_guard().  Plus the autosuspend change above and the
+   replay changes of patches 3 and 4, which drop the separate Trim and
+   MS replays.
 
  - Front panel (patch 6).  The MIX wheel works on the stereo scale for
-   a stereo source and goes through the same crosspoint path, so it
-   keeps trim and phase.
+   a stereo source and writes through bf_xpoint_write(), so it keeps
+   trim and phase, and does nothing while no channel is selected.  The
+   poll work changes the IN/SELECT selection and the MIX seed under
+   chip->mutex, as the Front Panel Selection put does, and each wheel
+   or SET handler reads the selection once, so a concurrent put can no
+   longer make one press toggle 48V on both inputs.  The panel state
+   controls notify after the first poll, which runs after the card is
+   registered.
 
  - EQ (patch 7).  Each strip's block goes to its own channel (byte 2,
    0-3 for AN1-AN4); v8 uploaded two blocks per strip, so AN1's EQ also
@@ -110,16 +126,55 @@ Changes since v8:
    high shelf's a1 had the wrong sign (+3 dB at 5 kHz came out about
    17 dB low), and the shared gain is the product of the three bands'
    b0/a0, not the last band's.  Both now match the words TotalMix FX
-   writes, to a few LSB.
+   writes, to a few LSB.  The low-cut slope factor divides with
+   div_s64(), the put checks the whole long before narrowing it and
+   restores the cached value when the upload fails, and a failed
+   re-upload now fails hw_params() or the resume.
 
  - Documentation (patch 8).  No change.
 
-[DRAFT: build and checkpatch results to confirm in the rebased tree]
-Every patch builds on its own with W=1 and no warnings.  checkpatch
---strict reports no errors; the known false positives are the same as
-v8 ('ang' for the CORDIC angle, BIT() for the signed Q27 constant, the
-USB descriptor field names, and the MAINTAINERS note on the patches
-that add files).
+Sashiko's review of v8:
+
+You asked on v7 to fix Sashiko's findings or explain them.  Its v8
+review raised again the v7 findings that were still open, so this goes
+through all 36 findings on v8.  24 are fixed as described above.  The
+others:
+
+ - Module parameters in kernel-parameters.txt (patches 1 and 6): that
+   file lists boot parameters; like the other ALSA drivers, these are
+   described by MODULE_PARM_DESC.  I can add them to
+   Documentation/sound/alsa-configuration.rst if you prefer.
+
+ - "Mic 1 Capture Volume", "Phantom Power Mic 1" and "Pad Mic 1" with
+   an index (patch 3): one name per kind of control, the index being
+   the input (0-3, 0-1 for 48V and PAD).  [DRAFT: keep, or rename now?]
+
+ - The wheel counter stops at +-32767 (patch 6): it is a position that
+   clients follow through its change notifications, and the end takes
+   32767 clicks the same way.  The comment that said it is reset on
+   read was wrong and is fixed.
+
+ - A band at 0 Hz (patch 7): w0 = 0 gives alpha = 0 and a non-zero a0
+   for every band type, so there is no division by zero and no shift
+   overflow; the band is flat, or a shelf at DC.
+
+[DRAFT: fix or explain each one after measuring it on the unit; they
+change what the panel or the probe writes to the device]
+ - Seven points left for a measurement on the unit: the restore window
+   that babyface_panel_start() opens again on every resume; the MIX
+   wheel on the optical pair with no channel selected; the OUT wheel's
+   sub-floor offset when the master changed elsewhere; a selection put
+   while the IN pair is not known yet; the MIX level when the unit is
+   already in MIX mode at the first poll, and the display value seeded
+   for SELECT None/Both; the SELECT hold counted in poll ticks instead
+   of time; and an identity upload of the four EQ strips at probe.
+
+Every patch builds on its own in the tree with clang, W=1 and no
+warnings, sparse is clean, and the driver also builds for i386 with no
+64-bit division helper.  checkpatch --strict reports no errors; the
+known false positives are the same as v8 ('ang' for the CORDIC angle,
+BIT() for the signed Q27 constant, and the MAINTAINERS note on the
+patches that add files).
 
 [DRAFT: to fill in after the run on the unit with this exact tree]
 Validated on the unit with this tree:
@@ -177,16 +232,18 @@ Ismaïl Bahloul (8):
  sound/usb/Kconfig                          |   17 +
  sound/usb/Makefile                         |    2 +-
  sound/usb/babyfacepro/Makefile             |    4 +
- sound/usb/babyfacepro/babyfacepro-ctl.c    | 3998 ++++++++++++++++++++++++++++++
- sound/usb/babyfacepro/babyfacepro.c        | 2051 ++++++++++++++++
- sound/usb/babyfacepro/babyfacepro.h        |  579 +++++
- 9 files changed, 6875 insertions(+), 1 deletion(-)
+ sound/usb/babyfacepro/babyfacepro-ctl.c    | 4056 ++++++++++++++++++++
+ sound/usb/babyfacepro/babyfacepro.c        | 2053 ++++++++++
+ sound/usb/babyfacepro/babyfacepro.h        |  579 +++
+ 9 files changed, 6935 insertions(+), 1 deletion(-)
  create mode 100644 Documentation/sound/cards/babyface-pro.rst
  create mode 100644 sound/usb/babyfacepro/Makefile
  create mode 100644 sound/usb/babyfacepro/babyfacepro-ctl.c
  create mode 100644 sound/usb/babyfacepro/babyfacepro.c
  create mode 100644 sound/usb/babyfacepro/babyfacepro.h
 
+
+base-commit: 07538242a33fe14b159cf484896eaca7558173a7
 -- 
 2.56.1
 
