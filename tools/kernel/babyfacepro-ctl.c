@@ -2981,12 +2981,24 @@ static void bf_panel_tick(struct snd_usb_babyface *chip)
 		bf_panel_notify(chip, BF_PANEL_KCTL_OUT);
 	}
 
+	/* Back from OUT mode to IN: the LEDs went dark, and the next SELECT
+	 * press only shows the selection again, as after an IN switch
+	 * (checked on the unit 2026-12-09: Left, OUT, a SELECT tap, IN,
+	 * then SELECT showed Left).
+	 */
+	if (pcls == 1 && cls == 2) {
+		guard(mutex)(&chip->mutex);
+		chip->panel_select_armed = false;
+	}
+
 	/* SELECT press cycles the channel selection L -> R -> both -> none
 	 * -> L (manual sec. 5.1).  The state is NOT in the readback
-	 * (panelprobe 2026-08-24), so it is tracked host-side.
+	 * (panelprobe 2026-08-24), so it is tracked host-side.  Not in OUT
+	 * mode: there SELECT starts the balance gesture and the unit keeps
+	 * its selection (same check).
 	 */
 	if (st[3] == BF_PANEL_FLASH_SELECT &&
-	    chip->panel_prev[3] != BF_PANEL_FLASH_SELECT) {
+	    chip->panel_prev[3] != BF_PANEL_FLASH_SELECT && cls != 1) {
 		struct snd_kcontrol *kctl;
 
 		scoped_guard(mutex, &chip->mutex)
