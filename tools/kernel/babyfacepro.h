@@ -421,11 +421,10 @@ struct snd_usb_babyface {
 					 * the wire (bf_mono_cell).
 					 */
 	bool split[6];			/* stereo split, playback pairs PB1-PB6
-					 * (bf_sources idx 8-13); fixed
-					 * constants (PROTOCOL.md "Stereo
-					 * split"), not derived from the
-					 * fader - xpoint[][] is left
-					 * untouched, same as phase.
+					 * (bf_sources idx 8-13); a state for
+					 * the mixer applications only, it
+					 * writes nothing (TotalMix FX does
+					 * not either, see bf_split_put).
 					 */
 	int ref_level[2];		/* IN3, IN4 ref level, each one of
 					 * the BF_REF_LEVEL_* values
@@ -557,7 +556,6 @@ int babyface_create_preamp(struct snd_usb_babyface *chip);
 int bf_preamp_state_write(struct snd_usb_babyface *chip);
 int bf_preamp_commit(struct snd_usb_babyface *chip);
 int bf_phase_apply(struct snd_usb_babyface *chip, int mic, bool invert);
-int bf_split_apply(struct snd_usb_babyface *chip, int pb, bool split);
 int bf_trim_apply(struct snd_usb_babyface *chip, int mic);
 int bf_gain_max_db(int mic);
 u8 bf_gain_raw(int mic, int db);

@@ -354,7 +354,7 @@ int babyface_restore_state(struct snd_usb_babyface *chip)
 }
 
 /* Re-apply the state that sits on top of the masters and crosspoints
- * (the routing flags, DIM, stereo split) after a state restore.  MS,
+ * (the routing flags, DIM) after a state restore.  MS,
  * Trim and phase invert ride on the crosspoints themselves.  The write
  * patterns mirror the corresponding _put() handlers.  Caller holds
  * chip->mutex.
@@ -405,21 +405,6 @@ int bf_state_apply_flags(struct snd_usb_babyface *chip)
 		ret = bf_dim_apply(chip, true);
 		if (ret < 0)
 			return ret;
-	}
-
-	/* Re-apply any engaged stereo split (fixed constants, no fader
-	 * dependency - see bf_split_apply's own comment).
-	 */
-	{
-		int pb;
-
-		for (pb = 0; pb < 6; pb++) {
-			if (!chip->split[pb])
-				continue;
-			ret = bf_split_apply(chip, pb, true);
-			if (ret < 0)
-				return ret;
-		}
 	}
 
 	return 0;
