@@ -1315,7 +1315,7 @@ static int bf_gain_put(struct snd_kcontrol *kctl,
 {
 	struct snd_usb_babyface *chip = snd_kcontrol_chip(kctl);
 	int mic = kctl->private_value;
-	int db = ucontrol->value.integer.value[0];
+	long db = ucontrol->value.integer.value[0];
 	u8 raw;
 	int ret = 0;
 
