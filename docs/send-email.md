@@ -26,21 +26,32 @@ Without these Perl modules `git send-email` can't do TLS with
 certificate verification (`IO::Socket::SSL`) or SMTP auth (`Authen::SASL`),
 and it bails out at the SMTP step.
 
-You also need a **Gmail App Password** (the normal password won't work
-for SMTP): Google Account → Security → 2-Step Verification → App
-passwords → create one (name it `git`). Store it in your password
-manager, not in this file.
+From v9 on, the series goes out from `ismail@ismailbahloul.com`, the
+address in the `Signed-off-by:` lines and the MAINTAINERS entry, through
+that domain's own SMTP server.  Do not send it as that address through
+Gmail's SMTP: without a verified "Send mail as" alias Gmail rewrites the
+sender, and unless the domain's SPF and DKIM let Google send for it the
+mail fails DMARC and the lists may drop it.  The SMTP password stays in
+your password manager, never in this file.
 
-## Repo-local SMTP config (already set in this repo)
+## Repo-local SMTP config
+
+v1 to v8 went out through Gmail (`smtp.gmail.com`, `i.bahloul01@gmail.com`).
+For v9, point it at the domain's server (fill in the two values marked
+`<...>` from the mail host's settings):
 
 ```
-git config sendemail.smtpserver smtp.gmail.com
+git config sendemail.smtpserver <smtp server of ismailbahloul.com>
 git config sendemail.smtpserverport 587
 git config sendemail.smtpencryption tls
-git config sendemail.smtpuser i.bahloul01@gmail.com
-git config sendemail.from "Ismaïl Bahloul <i.bahloul01@gmail.com>"
+git config sendemail.smtpuser <login, usually ismail@ismailbahloul.com>
+git config sendemail.from "Ismaïl Bahloul <ismail@ismailbahloul.com>"
 git config sendemail.confirm auto
 ```
+
+Then, before the real run, send the cover letter to yourself only and
+read its headers: `Authentication-Results` must say `spf=pass`,
+`dkim=pass` and `dmarc=pass`.
 
 ## Generate the series (threaded cover letter + 3 patches)
 
@@ -84,7 +95,9 @@ trailers before sending.
 
 ## Send
 
-The current series is v8 (`patches/v8-*.patch`).  Run it once with
+The current series is v9 (`patches/v9-*.patch`), once it is final: run
+on the card with `regress.sh` and reviewed.  The command below still
+names v8's files; change it to v9's.  Run it once with
 `--dry-run` first: it prints every mail with its recipients and sends
 nothing.  The driver PR must be merged before the real run.
 
@@ -92,7 +105,7 @@ nothing.  The driver PR must be merged before the real run.
 cd /home/iswad/DATA/05_Code/Projects/babyface-pro-linux
 
 git send-email \
-  --from='Ismaïl Bahloul <i.bahloul01@gmail.com>' \
+  --from='Ismaïl Bahloul <ismail@ismailbahloul.com>' \
   --to=linux-sound@vger.kernel.org \
   --cc=tiwai@suse.com \
   --cc=perex@perex.cz \
