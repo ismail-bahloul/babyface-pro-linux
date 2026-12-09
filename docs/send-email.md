@@ -26,32 +26,36 @@ Without these Perl modules `git send-email` can't do TLS with
 certificate verification (`IO::Socket::SSL`) or SMTP auth (`Authen::SASL`),
 and it bails out at the SMTP step.
 
-From v9 on, the series goes out from `ismail@ismailbahloul.com`, the
-address in the `Signed-off-by:` lines and the MAINTAINERS entry, through
-that domain's own SMTP server.  Do not send it as that address through
-Gmail's SMTP: without a verified "Send mail as" alias Gmail rewrites the
-sender, and unless the domain's SPF and DKIM let Google send for it the
-mail fails DMARC and the lists may drop it.  The SMTP password stays in
-your password manager, never in this file.
+From v9 on, mail goes out as `ismail@ismailbahloul.com`, the address in
+the `Signed-off-by:` lines and the MAINTAINERS entry.
+
+**Never through Brevo** (the domain's own outgoing relay): it adds an
+HTML part to every message, and the vger lists reject any mail with one.
+That is what happened to the snd-usb-audio fix of 2026-11-30: linux-sound
+and stable bounced it ("HTML message rejected"), only the direct
+recipients got it, with broken whitespace.
+
+Send through Gmail's SMTP instead, with the domain address added as a
+verified alias: Gmail settings, Accounts, "Send mail as", add
+`ismail@ismailbahloul.com` (the verification mail arrives in the same
+inbox, through Cloudflare Email Routing).  Gmail sends git send-email's
+text/plain as it is.  The login is the Gmail account with an App
+Password; the password stays in your password manager.
 
 ## Repo-local SMTP config
 
-v1 to v8 went out through Gmail (`smtp.gmail.com`, `i.bahloul01@gmail.com`).
-For v9, point it at the domain's server (fill in the two values marked
-`<...>` from the mail host's settings):
-
 ```
-git config sendemail.smtpserver <smtp server of ismailbahloul.com>
+git config sendemail.smtpserver smtp.gmail.com
 git config sendemail.smtpserverport 587
 git config sendemail.smtpencryption tls
-git config sendemail.smtpuser <login, usually ismail@ismailbahloul.com>
+git config sendemail.smtpuser i.bahloul01@gmail.com
 git config sendemail.from "Ismaïl Bahloul <ismail@ismailbahloul.com>"
 git config sendemail.confirm auto
 ```
 
-Then, before the real run, send the cover letter to yourself only and
-read its headers: `Authentication-Results` must say `spf=pass`,
-`dkim=pass` and `dmarc=pass`.
+Before the real run, send to yourself only and check the message is a
+single text/plain part with the tabs intact (`git am` it in a scratch
+tree).
 
 ## Generate the series (threaded cover letter + 3 patches)
 
