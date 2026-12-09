@@ -1932,6 +1932,10 @@ static int babyface_probe(struct usb_interface *intf,
 	 * restore that alsactl issues right after probe must see it.
 	 */
 	chip->reprobe = bf_seen_before(dev);
+	/* The "Front Panel Selection" restore window opens here, once: a
+	 * resume does not reopen it, since alsactl does not restore then.
+	 */
+	chip->panel_start = jiffies;
 
 	/* The DSP coefficient stream (EQ, bulk ep 0x0A) lives on interface
 	 * 1, which has a single altsetting (alt 0) already active in the
@@ -1946,6 +1950,14 @@ static int babyface_probe(struct usb_interface *intf,
 		dev_err(&intf->dev, "EQ control creation failed: %d\n", err);
 		goto error;
 	}
+	/* bf_cold_init() does not clear the DSP EQ, so a reload would leave
+	 * the previous filters running while the controls read Off.  Send
+	 * the four strips as they now are (off), as a rate change does.
+	 */
+	scoped_guard(mutex, &chip->mutex)
+		err = bf_eq_reupload(chip);
+	if (err < 0)
+		dev_warn(&intf->dev, "EQ reset failed: %d\n", err);
 
 	bf_midi_create(chip);
 

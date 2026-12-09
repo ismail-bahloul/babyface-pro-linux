@@ -346,6 +346,17 @@ static u16 bf_out_reg16(bool muted, u16 dim, u16 step)
 	return bf_master_reg16(dim ? bf_dim_step(step, dim) : step);
 }
 
+/* A master set by anything but the OUT wheel: the wheel starts again
+ * from the master, not from its own tracked level (which may hold a
+ * balance below the floor that no longer applies).  Caller holds the
+ * mutex.
+ */
+static void bf_panel_master_set(struct snd_usb_babyface *chip, int out)
+{
+	chip->panel_master_last[out][0] = 0xffff;
+	chip->panel_master_last[out][1] = 0xffff;
+}
+
 static int bf_master_put(struct snd_kcontrol *kctl,
 			 struct snd_ctl_elem_value *ucontrol)
 {
@@ -401,6 +412,7 @@ static int bf_master_put(struct snd_kcontrol *kctl,
 
 	chip->master[out][0] = l;
 	chip->master[out][1] = r;
+	bf_panel_master_set(chip, out);
 	/* A Main change while DIM is engaged re-bases the restore point. */
 	if (chip->dim && out == chip->main_out) {
 		chip->dim_saved[0] = l;
@@ -2974,10 +2986,10 @@ static int bf_panel_out_pair(struct snd_usb_babyface *chip)
 }
 
 /* Seed the MIX level from the reference crosspoint of the current
- * IN/SELECT selection, and return that source index.  Called when MIX
+ * IN/SELECT selection.  Called when MIX
  * is engaged and whenever SELECT moves while it is on.
  */
-static int bf_panel_mix_seed(struct snd_usb_babyface *chip)
+static void bf_panel_mix_seed(struct snd_usb_babyface *chip)
 {
 	int out = bf_panel_out_pair(chip);
 	int in = READ_ONCE(chip->panel_in);
@@ -2998,7 +3010,30 @@ static int bf_panel_mix_seed(struct snd_usb_babyface *chip)
 	if (db2 < bf_fader_curve[0].db2)
 		db2 = bf_fader_curve[0].db2;
 	chip->panel_mix_db2 = db2;
-	return ref;
+}
+
+/* The sources the MIX wheel moves: the SELECT-chosen channel(s) of the
+ * IN pair (manual sec. 5.1: SELECT steps left/right/both; none =
+ * nothing), or for Opt the AS1/2 pair, a single stereo source that
+ * SELECT does not split.  Source indices: AN1/AN2 = 0/1, AN3/AN4 = 2/3,
+ * AS1/2 = 4.  Returns how many, 0 when nothing is selected.  Reads the
+ * selection once.
+ */
+static int bf_panel_mix_targets(struct snd_usb_babyface *chip, u8 targets[2])
+{
+	int in = READ_ONCE(chip->panel_in);
+	int sel = READ_ONCE(chip->panel_select);
+	int base = in == 2 ? 2 : 0;
+	int n = 0;
+
+	if (in == 3) {
+		targets[n++] = 4;
+	} else if (sel != 3) {
+		targets[n++] = base + (sel == 1 ? 1 : 0);
+		if (sel == 2)
+			targets[n++] = base + 1;
+	}
+	return n;
 }
 
 /* The kernel driver plays the TotalMix role for the MIX button (the
@@ -3012,29 +3047,14 @@ static int bf_panel_mix_seed(struct snd_usb_babyface *chip)
 static void bf_panel_mix_wheel(struct snd_usb_babyface *chip, int delta)
 {
 	int out = bf_panel_out_pair(chip);
-	int in = READ_ONCE(chip->panel_in);
-	int sel = READ_ONCE(chip->panel_select);
 	u8 targets[2];
-	int n = 0;
+	int n;
 	int db2;
 	u16 raw;
 	int i;
 
-	/* SELECT-chosen channel(s) of the IN pair (manual sec. 5.1: SELECT
-	 * steps left/right/both; none = nothing selected = no-op wheel).
-	 * Source indices: AN1/AN2 = 0/1, AN3/AN4 = 2/3, AS1/2 = 4.
-	 */
-	if (in == 3) {
-		targets[0] = 4;		/* Opt: the AS1/2 pair */
-		n = 1;
-	} else if (sel != 3) {
-		int base = in == 2 ? 2 : 0;
-
-		targets[0] = base + (sel == 1 ? 1 : 0);
-		n = 1;
-		if (sel == 2)
-			targets[n++] = base + 1;
-	} else {
+	n = bf_panel_mix_targets(chip, targets);
+	if (!n) {
 		bf_panel_sel_hint(chip);
 		return;
 	}
@@ -3104,6 +3124,7 @@ static void bf_panel_write_master(struct snd_usb_babyface *chip, int out,
 			BF_REG_MASTER_16 + 2 * out + 1);
 	chip->master[out][0] = l;
 	chip->master[out][1] = r;
+	bf_panel_master_set(chip, out);
 	/* A Main change while DIM is engaged re-bases the restore. */
 	if (chip->dim && out == chip->main_out) {
 		chip->dim_saved[0] = l;
@@ -3530,6 +3551,16 @@ static struct snd_kcontrol *bf_panel_select_press(struct snd_usb_babyface *chip)
 	return chip->panel_select_kctl[pair];
 }
 
+/* SELECT held long enough to be the OUT-balance gesture, not a tap. */
+#define BF_PANEL_SEL_HOLD_MS	200
+
+static bool bf_panel_sel_held(struct snd_usb_babyface *chip)
+{
+	return chip->panel_sel_down &&
+	       time_after_eq(jiffies, chip->panel_sel_t +
+			     msecs_to_jiffies(BF_PANEL_SEL_HOLD_MS));
+}
+
 static void bf_panel_tick(struct snd_usb_babyface *chip)
 {
 	u8 st[4];
@@ -3554,11 +3585,16 @@ static void bf_panel_tick(struct snd_usb_babyface *chip)
 			 * selection (kept across a suspend, or set by alsactl).
 			 */
 			bf_panel_sel_load(chip);
+			out = bf_panel_out_decode(st[1] & 0x07);
+			if (out)
+				WRITE_ONCE(chip->panel_out, out);
+			WRITE_ONCE(chip->panel_mix, !!(st[0] & 0x80));
+			/* Already in MIX: start the wheel from the crosspoint,
+			 * as a MIX press does, not from 0 dB.
+			 */
+			if (chip->panel_mix)
+				bf_panel_mix_seed(chip);
 		}
-		out = bf_panel_out_decode(st[1] & 0x07);
-		if (out)
-			WRITE_ONCE(chip->panel_out, out);
-		WRITE_ONCE(chip->panel_mix, !!(st[0] & 0x80));
 		WRITE_ONCE(chip->panel_saw_fader, (st[2] >> 4) == 0x0);
 		WRITE_ONCE(chip->panel_dim, !!(st[1] & 0x20));
 		/* The card is registered before the first poll: tell the
@@ -3611,7 +3647,7 @@ static void bf_panel_tick(struct snd_usb_babyface *chip)
 		 */
 		if (READ_ONCE(chip->panel_mix))
 			bf_panel_mix_wheel(chip, delta);
-		else if (chip->panel_sel_hold >= 10 && cls == 1)
+		else if (bf_panel_sel_held(chip) && cls == 1)
 			bf_panel_balance_wheel(chip, delta);
 		else if (cls == 1)
 			bf_panel_out_wheel(chip, delta);
@@ -3668,12 +3704,16 @@ static void bf_panel_tick(struct snd_usb_babyface *chip)
 	 * Balance"): a tap flashes byte3 0x50 for ~2-3 frames at 20 Hz
 	 * (~100-150 ms - selhold_probe2), a hold keeps it sustained, and
 	 * byte0 does NOT gain the 0x80 engaged bit - so the duration is
-	 * the only discriminator: >= 10 ticks (200 ms at 50 Hz) = held.
+	 * the only discriminator, timed rather than counted in polls: the
+	 * poll interval is a module parameter and drops to 5 ms after an
+	 * OUT wheel click.
 	 */
-	if (st[3] == BF_PANEL_FLASH_SELECT)
-		chip->panel_sel_hold++;
-	else
-		chip->panel_sel_hold = 0;
+	if (st[3] != BF_PANEL_FLASH_SELECT) {
+		chip->panel_sel_down = false;
+	} else if (!chip->panel_sel_down) {
+		chip->panel_sel_down = true;
+		chip->panel_sel_t = jiffies;
+	}
 
 	/* SET (A) press: host-side 48V phantom toggle on the
 	 * SELECT-chosen mic(s) (see bf_panel_set_phantom).
@@ -3717,8 +3757,8 @@ static void bf_panel_tick(struct snd_usb_babyface *chip)
 			WRITE_ONCE(chip->panel_mix, false);
 			WRITE_ONCE(chip->panel_saw_fader, false);
 		} else {
-			int ref;
-			int m;
+			u8 targets[2];
+			int disp, m, n;
 
 			bf_vendor_write(chip, BF_REQ_PREAMP, 0x8480, 0x8c80);
 			WRITE_ONCE(chip->panel_mix, true);
@@ -3729,22 +3769,24 @@ static void bf_panel_tick(struct snd_usb_babyface *chip)
 			 * Opt = the AS1/2 pair).
 			 */
 			guard(mutex)(&chip->mutex);
-			ref = bf_panel_mix_seed(chip);
+			bf_panel_mix_seed(chip);
 			/* Seed the VU display shadow at the CURRENT level
 			 * (cap_panel.pcap: TotalMix writes the display value
 			 * of the current fader on engage - 10 in that
 			 * session - not a hard 0; cap_mix's 0 was because the
 			 * fader sat at the bottom).  Only the channels the
-			 * wheel can move.
+			 * wheel moves, the same ones it writes on a click.
 			 */
 			for (m = 0; m < 4; m++)
 				chip->panel_mix_disp[m] = 0;
-			if (ref < 4) {
-				int disp = bf_mix_display(chip->panel_mix_db2);
-
+			disp = bf_mix_display(chip->panel_mix_db2);
+			n = bf_panel_mix_targets(chip, targets);
+			for (m = 0; m < n; m++) {
+				if (targets[m] >= 4)
+					continue;
 				bf_vendor_write(chip, BF_REQ_GAIN, (u16)disp,
-						BF_REG_PANEL_GAIN + ref);
-				chip->panel_mix_disp[ref] = disp;
+						BF_REG_PANEL_GAIN + targets[m]);
+				chip->panel_mix_disp[targets[m]] = disp;
 			}
 		}
 		bf_panel_notify(chip, BF_PANEL_KCTL_MIX);
@@ -3808,7 +3850,6 @@ void babyface_panel_start(struct snd_usb_babyface *chip)
 	 */
 	bf_panel_sel_load(chip);
 	chip->panel_select_armed = false;
-	chip->panel_start = jiffies;
 	chip->panel_fast_until = jiffies;
 	chip->panel_poll_t = 0;
 	/* No master holds 0xffff: the wheel starts from the masters. */
