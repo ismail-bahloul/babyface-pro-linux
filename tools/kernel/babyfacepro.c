@@ -1717,7 +1717,7 @@ static int babyface_probe(struct usb_interface *intf,
 	 * back after.  Boost shares -10dBV's bits and only exists in the
 	 * one-shot commit value, so it cannot be recovered here.
 	 */
-	err = bf_vendor_read(chip, BF_REQ_PREAMP, BF_REG_PANEL_READ, st);
+	err = bf_vendor_read(chip, BF_REQ_PREAMP, BF_REG_PREAMP_READ, st);
 	preamp_read = err >= 0;
 	if (!preamp_read) {
 		dev_dbg(&intf->dev, "preamp readback failed: %d\n", err);
