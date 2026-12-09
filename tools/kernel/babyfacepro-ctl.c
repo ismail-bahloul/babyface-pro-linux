@@ -559,9 +559,9 @@ static u16 bf_mono_cell(struct snd_usb_babyface *chip, int out, int src,
  * send).  That also explains the finding of 2026-09-14 that sweeping the
  * "standard map" alone changed nothing on AN1/2: it was AS1/2's submix.
  *
- * The AN1/2 block has only ever been written without the rotating
- * transaction bits of wIndex, and keeps being: issue #31 reads them as the
- * gain's lowest bits, which is a separate question.
+ * The two high bits of wIndex are not a transaction counter: they are
+ * the two lowest bits of the 18-bit gain (wValue = gain >> 2), as RME's
+ * own traffic shows.  Every write leaves them at 0.
  */
 static int bf_xpoint_wire(struct snd_usb_babyface *chip, int out, int src,
 			  u16 l, u16 r)
