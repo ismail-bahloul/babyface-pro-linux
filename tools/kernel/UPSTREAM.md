@@ -226,7 +226,7 @@ Before sending (see `REVIEW-CHECKLIST.md`, "Before each send"):
 - The seven panel and probe points of Sashiko's v8 review marked OPEN:
   measure on the unit, then fix or explain each; the cover letter has a
   DRAFT block for them.
-- Decide on the "Mic 1" control names and on Assisted-by tags.
+- Decided 2026-12-09: keep the "Mic 1" names and the v8 disclosure paragraph.
 - regress.sh --mixer-restore --disconnect-test on the unit with this
   exact code (touches 48V), plus usbmon checks; fill the DRAFT block
   of the cover letter.
