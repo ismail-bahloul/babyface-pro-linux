@@ -201,7 +201,7 @@
  *	right side = 0x001a + 0x34 * pair + idx_r		(bReq 0x12)
  *
  * Measured on a Pro FS through the six digital loopbacks (2026-10-26, and
- * issue #31 from captures of RME's driver): the block at 0x0034 feeds
+ * captures of RME's own driver): the block at 0x0034 feeds
  * PH3/4, 0x0068 AS1/2, 0x009c ADAT3/4, 0x00d0 ADAT5/6, 0x0104 ADAT7/8 and
  * 0x0138 the FX send.  AN1/2 is the block at 0x0000, the one this file
  * used to call the "low map": it is not a layer beside a standard map but
@@ -396,6 +396,7 @@ void snd_usbmidi_resume(struct list_head *p);
 
 struct snd_usb_babyface {
 	struct snd_card *card;
+	struct snd_pcm *pcm;
 	struct usb_device *dev;
 	struct usb_interface *iface;
 	struct usb_interface *midi_iface;	/* claimed, or NULL */
@@ -503,7 +504,6 @@ struct snd_usb_babyface {
 	u8 cue;				/* CUE: output pair + 1 fed to Main, 0 off */
 	u8 main_out;			/* output pair that is Main (Main Out) */
 
-
 	/* front panel (babyfacepro-ctl.c) - 0x17 readback poll */
 	struct delayed_work panel_work;
 	unsigned int panel_poll_ms;	/* front-panel poll interval, module param */
@@ -525,7 +525,7 @@ struct snd_usb_babyface {
 					 * module was loaded
 					 */
 	int panel_button;		/* latched button event (consumed on get) */
-	int panel_wheel;		/* accumulated wheel delta (consumed on get) */
+	int panel_wheel;		/* running wheel count, clamped to s16 */
 	int panel_in;			/* enum: 0 unknown, 1 Ch1/2, 2 Ch3/4, 3 Opt */
 	int panel_out;			/* enum: 0 unknown, 1 Ch1/2, 2 Phones, 3 Opt */
 	bool panel_mix;			/* MIX engaged - HOST-latched (like TotalMix):
@@ -633,7 +633,7 @@ void babyface_panel_stop(struct snd_usb_babyface *chip);
 void babyface_panel_work(struct work_struct *work);
 void bf_eq_band_words(s32 *w, int type, s32 freq_hz, s32 q100,
 		      s32 gain_x10, s32 fs);
-void bf_eq_reupload(struct snd_usb_babyface *chip);
+int bf_eq_reupload(struct snd_usb_babyface *chip);
 void bf_eq_defaults(struct snd_usb_babyface *chip);
 int babyface_create_eq(struct snd_usb_babyface *chip);
 
