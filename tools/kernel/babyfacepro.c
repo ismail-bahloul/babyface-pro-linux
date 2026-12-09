@@ -1617,9 +1617,11 @@ static int babyface_probe(struct usb_interface *intf,
 	int i, err;
 
 	if (intf->cur_altsetting->desc.bInterfaceNumber != BF_IFACE) {
-		/* Only the proprietary audio interface is ours; the MIDI
-		 * (standard class) and bulk interfaces stay unclaimed so
-		 * snd-usb-audio can take the MIDI one.
+		/* Only the proprietary audio interface is ours.  The MIDI
+		 * interface (standard class) and the bulk ones stay
+		 * unclaimed: snd-usb-audio does not bind the MIDI one in
+		 * this mode, which has no AudioControl interface, so its
+		 * ports are not exposed yet.
 		 */
 		return -ENODEV;
 	}

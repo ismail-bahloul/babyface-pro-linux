@@ -534,7 +534,7 @@ static u16 bf_width_part(u16 level, int w)
  *  - an engaged MS processor mutes AN2 in the AN1/2 and PH3/4 blocks;
  *  - the pair's Trim scales the level in every output's mix (the DSP
  *    applies it globally, PROTOCOL.md "Trim"), as TotalMix's
- *    fader x trim; the FX send (BF_OUT_FX) is left as it is;
+ *    fader x trim;
  *  - a phase invert NOTs the L register in every output's mix, a zero
  *    cell staying zero (cap_ms2 writes 0x0000, not 0xffff).
  * The cache (chip->xpoint) keeps the mixer's own level either way.
@@ -556,12 +556,12 @@ static u16 bf_mono_cell(struct snd_usb_babyface *chip, int out, int src,
 		return level;
 	if (chip->ms_proc && src == 1 && out <= 1) {
 		v = 0;
-	} else if (out < BF_OUT_FX && chip->trim[src]) {
+	} else if (chip->trim[src]) {
 		v = (v * bf_master_16bit(chip->trim[src] * 2) +
 		     BF_MASTER_0DB / 2) / BF_MASTER_0DB;
 		v = min_t(u32, v, BF_FADER_TOP);
 	}
-	if (left && out < BF_OUT_FX && chip->phase[src] && v)
+	if (left && chip->phase[src] && v)
 		v = (u16)~v;
 	return (u16)v;
 }
@@ -815,7 +815,7 @@ static int bf_phase_write(struct snd_usb_babyface *chip, int mic)
 {
 	int out, ret;
 
-	for (out = 0; out < BF_OUT_FX; out++) {
+	for (out = 0; out < 6; out++) {
 		ret = bf_xpoint_write(chip, out, mic, chip->xpoint[out][mic][0],
 				      chip->xpoint[out][mic][1]);
 		if (ret < 0)
@@ -1058,7 +1058,7 @@ int bf_trim_apply(struct snd_usb_babyface *chip, int mic)
 	int base = mic & ~1;
 	int out, src, ret;
 
-	for (out = 0; out < BF_OUT_FX; out++) {
+	for (out = 0; out < 6; out++) {
 		for (src = base; src <= base + 1; src++) {
 			ret = bf_xpoint_write(chip, out, src,
 					      chip->xpoint[out][src][0],
