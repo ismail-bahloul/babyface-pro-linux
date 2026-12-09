@@ -1,4 +1,4 @@
-From a762c223e9c871f1a13c6f2c11d32a34d5e69071 Mon Sep 17 00:00:00 2001
+From 2e658f638835e0861a1f00d9c6331bcf61793161 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Isma=C3=AFl=20Bahloul?= <ismail@ismailbahloul.com>
 Date: Wed, 9 Dec 2026 11:40:41 +0100
 Subject: [PATCH v9 7/8] ALSA: usb: babyfacepro: add the hardware DSP EQ
@@ -30,12 +30,12 @@ wrong for this file's signed Q27 math, and 'ang' is the CORDIC angle.
 Signed-off-by: Ismaïl Bahloul <ismail@ismailbahloul.com>
 ---
  sound/usb/babyfacepro/babyfacepro-ctl.c | 629 +++++++++++++++++++++++-
- sound/usb/babyfacepro/babyfacepro.c     |  30 +-
+ sound/usb/babyfacepro/babyfacepro.c     |  38 +-
  sound/usb/babyfacepro/babyfacepro.h     |  25 +-
- 3 files changed, 681 insertions(+), 3 deletions(-)
+ 3 files changed, 689 insertions(+), 3 deletions(-)
 
 diff --git a/sound/usb/babyfacepro/babyfacepro-ctl.c b/sound/usb/babyfacepro/babyfacepro-ctl.c
-index dc9b5fcb7..97490060c 100644
+index bb23afbe3..a41b81c46 100644
 --- a/sound/usb/babyfacepro/babyfacepro-ctl.c
 +++ b/sound/usb/babyfacepro/babyfacepro-ctl.c
 @@ -4,7 +4,8 @@
@@ -48,7 +48,7 @@ index dc9b5fcb7..97490060c 100644
   *
   * See babyfacepro.h for the shared device state and register map,
   * and babyfacepro.c for the core driver (protocol, PCM streaming,
-@@ -3427,3 +3428,629 @@ int babyface_create_panel(struct snd_usb_babyface *chip)
+@@ -3468,3 +3469,629 @@ int babyface_create_panel(struct snd_usb_babyface *chip)
  
  	return 0;
  }
@@ -679,7 +679,7 @@ index dc9b5fcb7..97490060c 100644
 +	return 0;
 +}
 diff --git a/sound/usb/babyfacepro/babyfacepro.c b/sound/usb/babyfacepro/babyfacepro.c
-index 23ab3eeee..5d637803a 100644
+index bdb0e6d71..3f6a925e8 100644
 --- a/sound/usb/babyfacepro/babyfacepro.c
 +++ b/sound/usb/babyfacepro/babyfacepro.c
 @@ -1242,6 +1242,10 @@ static int babyface_pcm_hw_params(struct snd_pcm_substream *subs,
@@ -710,9 +710,9 @@ index 23ab3eeee..5d637803a 100644
  	/* Keep the allocation size independent of the active USB mode. */
  	urbsize = BF_WORDS_PER_FRAME * sizeof(u32) * chip->frames_per_urb;
  	chip->urbs_in = kcalloc(chip->nurbs, sizeof(*chip->urbs_in), GFP_KERNEL);
-@@ -1856,6 +1863,20 @@ static int babyface_probe(struct usb_interface *intf,
+@@ -1860,6 +1867,28 @@ static int babyface_probe(struct usb_interface *intf,
  	 */
- 	chip->reprobe = bf_seen_before(dev);
+ 	chip->panel_start = jiffies;
  
 +	/* The DSP coefficient stream (EQ, bulk ep 0x0A) lives on interface
 +	 * 1, which has a single altsetting (alt 0) already active in the
@@ -727,11 +727,19 @@ index 23ab3eeee..5d637803a 100644
 +		dev_err(&intf->dev, "EQ control creation failed: %d\n", err);
 +		goto error;
 +	}
++	/* bf_cold_init() does not clear the DSP EQ, so a reload would leave
++	 * the previous filters running while the controls read Off.  Send
++	 * the four strips as they now are (off), as a rate change does.
++	 */
++	scoped_guard(mutex, &chip->mutex)
++		err = bf_eq_reupload(chip);
++	if (err < 0)
++		dev_warn(&intf->dev, "EQ reset failed: %d\n", err);
 +
  	err = snd_card_register(chip->card);
  	if (err < 0) {
  		dev_err(&intf->dev, "snd_card_register failed: %d\n", err);
-@@ -1957,7 +1978,14 @@ static int bf_resume_locked(struct snd_usb_babyface *chip)
+@@ -1961,7 +1990,14 @@ static int bf_resume_locked(struct snd_usb_babyface *chip)
  	err = babyface_restore_state(chip);
  	if (err < 0)
  		return err;
@@ -748,7 +756,7 @@ index 23ab3eeee..5d637803a 100644
  
  static int babyface_resume(struct usb_interface *intf)
 diff --git a/sound/usb/babyfacepro/babyfacepro.h b/sound/usb/babyfacepro/babyfacepro.h
-index c550c7355..b202afaad 100644
+index 6cdd45da3..952c41b2e 100644
 --- a/sound/usb/babyfacepro/babyfacepro.h
 +++ b/sound/usb/babyfacepro/babyfacepro.h
 @@ -14,7 +14,7 @@
@@ -782,7 +790,7 @@ index c550c7355..b202afaad 100644
  struct snd_usb_babyface {
  	struct snd_card *card;
  	struct snd_pcm *pcm;
-@@ -494,6 +509,9 @@ struct snd_usb_babyface {
+@@ -499,6 +514,9 @@ struct snd_usb_babyface {
  	struct snd_kcontrol *panel_select_kctl[3]; /* per IN pair, likewise */
  	struct snd_kcontrol *dim_press_kctl;
  	u32 dim_press_count;		/* front-panel DIM presses, wraps */
@@ -792,7 +800,7 @@ index c550c7355..b202afaad 100644
  };
  
  struct bf_rate {
-@@ -549,6 +567,11 @@ int babyface_create_panel(struct snd_usb_babyface *chip);
+@@ -554,6 +572,11 @@ int babyface_create_panel(struct snd_usb_babyface *chip);
  void babyface_panel_start(struct snd_usb_babyface *chip);
  void babyface_panel_stop(struct snd_usb_babyface *chip);
  void babyface_panel_work(struct work_struct *work);

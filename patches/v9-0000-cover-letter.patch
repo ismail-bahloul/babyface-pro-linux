@@ -158,16 +158,45 @@ others:
    for every band type, so there is no division by zero and no shift
    overflow; the band is flat, or a shelf at DC.
 
-[DRAFT: fix or explain each one after measuring it on the unit; they
-change what the panel or the probe writes to the device]
- - Seven points left for a measurement on the unit: the restore window
-   that babyface_panel_start() opens again on every resume; the MIX
-   wheel on the optical pair with no channel selected; the OUT wheel's
-   sub-floor offset when the master changed elsewhere; a selection put
-   while the IN pair is not known yet; the MIX level when the unit is
-   already in MIX mode at the first poll, and the display value seeded
-   for SELECT None/Both; the SELECT hold counted in poll ticks instead
-   of time; and an identity upload of the four EQ strips at probe.
+The seven front-panel and probe points, five fixed in patches 6 and 7:
+
+ - The selection restore window (patch 6) opens at probe, before the
+   card is registered, and a resume no longer opens it again.
+
+ - The MIX level when the unit is already in MIX at the first poll
+   (patch 6) is seeded from the crosspoint, as a MIX press does.  The
+   display value written when MIX is engaged now goes to the channels
+   the wheel moves: none for SELECT None, both for Both.
+
+ - The OUT wheel's own level (patch 6) is dropped when the master is
+   set by anything else, the control or the balance wheel, so a stale
+   offset below the floor cannot come back.  The resync at rest stays
+   for the output turned last and is skipped while a side is below
+   -64 dB, where the 8-bit codes are not known: it only corrects a
+   click whose speed was guessed wrong, and the 16-bit level the wheel
+   wrote is already right.
+
+ - The SELECT hold (patch 6) is timed, 200 ms from the first poll that
+   sees the flash, instead of counting 10 polls; the fast poll after an
+   OUT wheel click made that 50 ms.  [DRAFT: the SELECT press that
+   starts a hold in OUT mode still steps the IN selection; check on the
+   unit whether its LEDs step too, then fix or explain.]
+
+ - The EQ at probe (patch 7): the four strips are sent as off, the
+   blocks EQ Enable Off sends, so a reload no longer leaves the
+   previous filters running while the controls read Off.
+
+And two explained:
+
+ - The MIX wheel on Opt with no channel selected (patch 6): Opt is the
+   AS1/2 pair, one stereo source, so SELECT has no left or right to
+   choose there and the wheel moves the pair whatever the selection.
+
+ - A selection put while the IN pair is not known (patch 6): the IN
+   pair is not in the readback in OUT or MIX mode.  The put stores the
+   value for its pair, and it is loaded when the pair is known (first
+   IN readback).  Until then the wheels and SET do nothing rather than
+   guess a channel.
 
 Every patch builds on its own in the tree with clang, W=1 and no
 warnings, sparse is clean, and the driver also builds for i386 with no
@@ -176,10 +205,15 @@ known false positives are the same as v8 ('ang' for the CORDIC angle,
 BIT() for the signed Q27 constant, and the MAINTAINERS note on the
 patches that add files).
 
-[DRAFT: to fill in after the run on the unit with this exact tree]
-Validated on the unit with this tree:
+Validated on the unit (Babyface Pro FS, firmware 322) with this tree:
 
- - regress.sh --mixer-restore --disconnect-test: ...
+ - regress.sh --mixer-restore --disconnect-test: 41/41 (every rate
+   from 32 to 192 kHz in full duplex with no xrun, period/buffer
+   renegotiation, start/stop stress, the mixer cache across an
+   unbind/rebind, and an unbind mid-stream), with nothing in dmesg.
+
+ - usbmon at probe: the four EQ strip blocks go out on ep 0x0A and
+   complete with status 0.
 
 Each fix was also measured on its own when it was made, on a Babyface
 Pro FS (firmware 322): the stereo scale, DIM, the EQ words and the

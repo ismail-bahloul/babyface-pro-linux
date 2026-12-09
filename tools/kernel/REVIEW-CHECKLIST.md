@@ -114,13 +114,13 @@ Do not assume a v7 finding is fixed because v8 did not repeat it.
 | 5 | no snd_power_change_state() | Fixed. |
 | 5 | walks card->devices | Fixed. |
 | 6 | unlocked selection and MIX state in the tick (High) | Fixed. |
-| 6 | panel_start reset on resume, restore window | OPEN, needs the unit. |
+| 6 | panel_start reset on resume, restore window | Fixed (16dc88d): set once at probe, before the card is registered. Logic only. |
 | 6 | counter bits in the MIX wheel | Fixed (the bits are gone; the wheel uses bf_xpoint_write()). |
-| 6 | MIX wheel: no selection, and the optical pair | Partly: no selection now does nothing; the optical pair with SELECT None is OPEN, needs the unit. |
-| 6 | stale OUT wheel state | OPEN, needs the unit. |
-| 6 | selection put while panel_in is unknown | OPEN, needs the unit. |
-| 6 | panel_mix_db2 not seeded when MIX is on at the first poll; no notify | Partly: the notify is fixed; the seed is OPEN, needs the unit. |
-| 6 | SELECT hold counted in ticks | OPEN, needs the unit. |
+| 6 | MIX wheel: no selection, and the optical pair | Fixed: no selection does nothing. Explained: Opt is one stereo source, SELECT does not split it (same as the TuxMix emulator). |
+| 6 | stale OUT wheel state | Fixed (16dc88d): any other master write drops the wheel's level. Explained: resync per last output and skipped below -64 dB. |
+| 6 | selection put while panel_in is unknown | Explained: stored per pair, loaded at the first IN readback; nothing acts on a guess meanwhile. |
+| 6 | panel_mix_db2 not seeded when MIX is on at the first poll; no notify | Fixed: notify, and the seed (16dc88d, cache read only). The engage display now goes to the wheel's targets (None: none, Both: both): changes panel writes, NOT checked on the unit yet. |
+| 6 | SELECT hold counted in ticks | Fixed (16dc88d): timed, 200 ms. OPEN: does a SELECT press in OUT mode step the unit's IN selection? Needs a press test. |
 | 6 | panel_poll_ms and urb_split undocumented | Explained. |
 | 6 | wheel counter saturates | Explained; the wrong comment is fixed. |
 | 7 | shared biquad gain overwritten | Fixed (f04c28f). |
@@ -129,7 +129,7 @@ Do not assume a v7 finding is fixed because v8 did not repeat it.
 | 7 | no freq_hz <= 0 guard | Explained: w0 = 0 gives alpha = 0 and a non-zero a0. |
 | 7 | boolean min/max not set | Fixed. |
 | 7 | plain 64-bit division | Fixed. |
-| 7 | no EQ reset at probe | OPEN, needs the unit (adds bulk writes at probe). |
+| 7 | no EQ reset at probe | Fixed (16dc88d): four off blocks at probe; usbmon on the unit: 4 x 64 bytes on ep 0x0A, status 0. regress.sh 41/41 on this code. |
 | 7 | ignored error in bf_eq_reupload() | Fixed. |
 | 7 | long truncated before the range check | Fixed. |
 
