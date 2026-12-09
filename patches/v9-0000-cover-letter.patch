@@ -147,7 +147,7 @@ others:
 
  - "Mic 1 Capture Volume", "Phantom Power Mic 1" and "Pad Mic 1" with
    an index (patch 3): one name per kind of control, the index being
-   the input (0-3, 0-1 for 48V and PAD).  [DRAFT: keep, or rename now?]
+   the input (0-3, 0-1 for 48V and PAD).  I kept them.
 
  - The wheel counter stops at +-32767 (patch 6): it is a position that
    clients follow through its change notifications, and the end takes
