@@ -2856,6 +2856,13 @@ static void bf_panel_tick(struct snd_usb_babyface *chip)
 		WRITE_ONCE(chip->panel_mix, !!(st[0] & 0x80));
 		WRITE_ONCE(chip->panel_saw_fader, (st[2] >> 4) == 0x0);
 		WRITE_ONCE(chip->panel_dim, !!(st[1] & 0x20));
+		/* The card is registered before the first poll: tell the
+		 * clients that read the state before it was known.
+		 */
+		bf_panel_notify(chip, BF_PANEL_KCTL_IN);
+		bf_panel_notify(chip, BF_PANEL_KCTL_OUT);
+		bf_panel_notify(chip, BF_PANEL_KCTL_MIX);
+		bf_panel_notify(chip, BF_PANEL_KCTL_DIM);
 		return;
 	}
 
