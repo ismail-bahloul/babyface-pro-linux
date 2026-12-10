@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.10 (2026-12-10)
+
 ### Fixed
 - After a resume, stereo sources keep their width: the driver zeroed the
   cross registers right after restoring them.
