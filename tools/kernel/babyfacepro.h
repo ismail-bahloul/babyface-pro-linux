@@ -511,6 +511,7 @@ struct snd_usb_babyface {
 
 	/* DSP EQ (babyfacepro-ctl.c) - 4 analog-input strips, params kept in state */
 	struct bf_eq_channel eq[4];
+	bool eq_stale;			/* the last EQ upload failed: retry */
 };
 
 struct bf_rate {
