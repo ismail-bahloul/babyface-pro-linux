@@ -8,11 +8,12 @@
  * INTERRUPT endpoints (interface 5, ep 0x01 OUT / 0x82 IN).
  * Isochronous transfers are rejected there with EINVAL, and
  * snd-usb-audio has no interrupt-PCM path, so this driver is
- * standalone (snd-usb-caiaq-style interrupt streaming) instead of an
+ * standalone, with interrupt URBs of its own, instead of an
  * snd-usb-audio quirk.
  *
  * babyfacepro.c holds the card lifecycle, the PCM stream and the
- * mixer-state persistence across re-probes and resume;
+ * mixer-state replay on resume (a probe writes the defaults, and
+ * alsactl restores the user's settings);
  * babyfacepro-ctl.c holds the ALSA control surface - the hardware
  * mixer, the front panel and the DSP EQ.
  *
@@ -23,8 +24,10 @@
  *
  * Stream notes (hardware-validated 2026-08):
  *   - The URB size follows the application's period, and enough URBs
- *     stay in flight to cover two periods (bf_urb_frames(), hw_params):
- *     between urb_frames_min and frames_per_urb, at most nurbs URBs.
+ *     stay in flight to cover two periods (bf_urb_frames(), hw_params),
+ *     or one and a half for the 128/256-frame periods split into two
+ *     URBs (bf_split_period()): between urb_frames_min and
+ *     frames_per_urb, at most nurbs URBs.
  *     A URB must be a whole number of alt packets - the device delivers IN
  *     data in alt-sized packets (448/640/1024 B, 8/16/32 frames for
  *     alt 1/2/3), and smaller URBs get -EOVERFLOW (babble).
@@ -48,6 +51,9 @@
  *     rewritten, with the 48 kHz cold-plug quad meaning x1.0.  See
  *     bf_clock_write / bf_pitch_write.
  */
+
+#ifndef __BABYFACEPRO_H
+#define __BABYFACEPRO_H
 
 #include <linux/ktime.h>
 #include <linux/list.h>
@@ -268,16 +274,6 @@
  */
 #define BF_REG_PANEL_GAIN		0x000a
 
-/* The "cross" register block within each output: the L-registers sit at
- * odd offsets 5..23 and the R-registers at even offsets 4..22 (the stereo
- * source pairs that can be cross-linked).  bf_crosspoint_clear_cross()
- * zeroes them because the cold-init clear does not cover them.
- */
-#define BF_CROSS_L_FIRST		5
-#define BF_CROSS_L_LAST			23
-#define BF_CROSS_R_FIRST		4
-#define BF_CROSS_R_LAST			22
-
 /* Calibrated master value: 0 dB = 0x2000 (+6 dB = 0x4000).  See
  * CALIBRATION.md.  The crosspoint fader curve is DIFFERENT (0 dB =
  * 0x16a0, top 0x2d41 - see below).
@@ -349,9 +345,6 @@ struct bf_source {
 	u8 idx_r;
 };
 
-/* Crosspoint-source order (babyfacepro-ctl.c). */
-extern const struct bf_source bf_sources[14];
-
 /* The first playback source in bf_sources[]: the four analog inputs, the
  * optical input and the three ADAT pairs come first, the six playback
  * channels last.  babyface_write_default_mixer() routes only the
@@ -421,7 +414,7 @@ struct snd_usb_babyface {
 	unsigned int frame_bytes;	/* 56/40/32 for alt 1/2/3 */
 	unsigned int rate;
 	unsigned int alt;
-	int pitch;			/* varispeed in 0.1% (-500..+500) */
+	int pitch;			/* varispeed in 0.1% (-50..+50) */
 	int stream_users;		/* substreams set up (hw_params..hw_free) */
 	bool stream_setup[2];		/* per direction, counted in stream_users */
 	pid_t owner[2];			/* per direction: tgid that opened it */
@@ -523,6 +516,10 @@ struct snd_usb_babyface {
 	unsigned long panel_start;	/* jiffies at probe: the alsactl restore
 					 * window of "Front Panel Selection"
 					 */
+	bool panel_restore;		/* still in that window; the panel work
+					 * clears it, so that a jiffies wrap on
+					 * 32-bit cannot reopen it
+					 */
 	bool reprobe;			/* the unit was probed before since the
 					 * module was loaded
 					 */
@@ -577,6 +574,7 @@ struct snd_usb_babyface {
 
 	/* DSP EQ (babyfacepro-ctl.c) - 4 analog-input strips, params kept in state */
 	struct bf_eq_channel eq[4];
+	bool eq_stale;			/* the last EQ upload failed: retry */
 };
 
 struct bf_rate {
@@ -604,13 +602,11 @@ void babyface_pcm_stop_both(struct snd_usb_babyface *chip, snd_pcm_state_t state
 void babyface_stream_work(struct work_struct *work);
 extern const struct snd_pcm_hw_constraint_list bf_rates_constraint;
 
-/* Mixer-state persistence across interface re-probes/resume. */
+/* Mixer-state replay on resume. */
 int babyface_restore_state(struct snd_usb_babyface *chip);
 int bf_state_apply_flags(struct snd_usb_babyface *chip);
 
 /* babyfacepro-ctl.c */
-int bf_crosspoint_clear_cross(struct snd_usb_babyface *chip,
-			      unsigned int pair);
 int babyface_write_default_mixer(struct snd_usb_babyface *chip);
 int bf_apply_masters(struct snd_usb_babyface *chip);
 int bf_xpoint_write(struct snd_usb_babyface *chip, int out, int src,
@@ -636,13 +632,8 @@ int babyface_create_panel(struct snd_usb_babyface *chip);
 void babyface_panel_start(struct snd_usb_babyface *chip);
 void babyface_panel_stop(struct snd_usb_babyface *chip);
 void babyface_panel_work(struct work_struct *work);
-void bf_eq_band_words(s32 *w, int type, s32 freq_hz, s32 q100,
-		      s32 gain_x10, s32 fs);
 int bf_eq_reupload(struct snd_usb_babyface *chip);
 void bf_eq_defaults(struct snd_usb_babyface *chip);
 int babyface_create_eq(struct snd_usb_babyface *chip);
 
-/* Master gain-law helpers (babyfacepro-ctl.c). */
-int bf_master_16bit(int half_db);	/* dBx2 -> 16-bit master */
-u8 bf_master_reg8(unsigned int step);	/* master step -> 8-bit register */
-u16 bf_master_reg16(unsigned int step);	/* master step -> 16-bit register */
+#endif /* __BABYFACEPRO_H */

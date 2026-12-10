@@ -113,7 +113,8 @@ in two URBs and keeps three, one and a half periods, which is half a period
 less (64 frames at 128, 128 at 256). That was soaked for 10 minutes at 128
 and 256 frames (48 kHz, 12 channels, mmap, real-time priority) with no
 xrun. At other rates it only applies while a URB lasts at least 1.33 ms.
-`urb_split=1` goes back to two periods, `urb_split=2` forces the split.
+The `urb_split` module parameter that turned this off or forced it is gone
+since 0.2.10: its forced mode queued too little for large periods.
 
 ### Round-trip latency
 

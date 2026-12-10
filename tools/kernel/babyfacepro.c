@@ -339,9 +339,6 @@ int babyface_restore_state(struct snd_usb_babyface *chip)
 			if (ret < 0)
 				return ret;
 		}
-		ret = bf_crosspoint_clear_cross(chip, out);
-		if (ret < 0)
-			return ret;
 	}
 
 	/* The rate (family register), then the varispeed ratio, which is
@@ -635,6 +632,11 @@ resubmit:
 	if (!READ_ONCE(chip->streaming))
 		return;
 	ret = usb_submit_urb(urb, GFP_ATOMIC);
+	/* The kill can start between the test above and the submit: the
+	 * URB is then refused with -EPERM, which is the stop, not an error.
+	 */
+	if (ret == -EPERM && !READ_ONCE(chip->streaming))
+		return;
 	if (ret < 0) {
 		dev_err_ratelimited(&chip->dev->dev,
 				    "IN resubmit failed: %d\n", ret);
@@ -682,6 +684,13 @@ resubmit:
 	if (!READ_ONCE(chip->streaming))
 		return;
 	ret = usb_submit_urb(urb, GFP_ATOMIC);
+	/* The kill can start between the test above and the submit: the
+	 * URB is then refused with -EPERM, which is the stop, not an error.
+	 */
+	if (ret == -EPERM && !READ_ONCE(chip->streaming)) {
+		bf_out_lost(chip);
+		return;
+	}
 	if (ret < 0) {
 		dev_err_ratelimited(&chip->dev->dev,
 				    "OUT resubmit failed: %d\n", ret);
@@ -705,6 +714,10 @@ void babyface_stream_kill(struct snd_usb_babyface *chip)
 		usb_kill_urb(chip->urbs_in[i]);
 		usb_kill_urb(chip->urbs_out[i]);
 	}
+	/* Errors of the session that is gone, such as one counted by a
+	 * handler that raced the kill, must not stop the next one.
+	 */
+	atomic_set(&chip->urb_err, 0);
 	chip->stream_stopped = ktime_get();
 }
 
@@ -892,9 +905,9 @@ void babyface_stream_work(struct work_struct *work)
 
 static const struct snd_pcm_hardware babyface_pcm_hw = {
 	/* The URB handlers copy to and from the vmalloc'ed ring the core
-	 * allocates (rt->dma_area), and read appl_ptr from the control page,
-	 * so the ring can be mapped by the application as well - which JACK
-	 * and other mmap-only clients need.
+	 * allocates (rt->dma_area) at the hardware pointer, never through
+	 * the application, so the ring can be mapped by the application as
+	 * well - which JACK and other mmap-only clients need.
 	 */
 	.info = SNDRV_PCM_INFO_MMAP |
 		SNDRV_PCM_INFO_MMAP_VALID |
@@ -920,23 +933,17 @@ static unsigned int bf_session_period(struct snd_usb_babyface *chip)
 	return chip->urb_frames * DIV_ROUND_UP(chip->urbs_active, 2);
 }
 
-static int urb_split;
-
 /* Does this session split its period into two URBs?  Then the queue is
  * three URBs, one and a half periods, instead of four URBs, two periods:
  * the round trip is half a period shorter for each of playback and
- * capture's share of it (64 frames at a 128 period, 128 at 256).  Auto
- * does it for the periods that were soaked for 10 minutes without an
+ * capture's share of it (64 frames at a 128 period, 128 at 256).  It is
+ * done for the periods that were soaked for 10 minutes without an
  * xrun (128 and 256 frames at 48 kHz, 12 channels, mmap, real-time
  * priority), and for other rates only while a URB lasts at least 1.33 ms,
  * the length of those.  Below that the URB is already near its floor.
  */
 static bool bf_split_period(const struct bf_rate *r, unsigned int period)
 {
-	if (urb_split == 1)
-		return false;
-	if (urb_split > 1)
-		return true;
 	return period >= 128 && period <= 256 &&
 	       (period / 2) * 750 >= r->rate;
 }
@@ -1258,12 +1265,20 @@ static int babyface_pcm_hw_params(struct snd_pcm_substream *subs,
 		new_rate = true;
 		chip->alt = r->alt;
 		chip->frame_bytes = r->frame_bytes;
-		/* The DSP EQ coefficients depend on fs: re-upload. */
-		ret = bf_eq_reupload(chip);
-		if (ret < 0)
-			return ret;
 		dev_dbg(&chip->dev->dev, "rate %u Hz (alt %u)\n",
 			chip->rate, chip->alt);
+	}
+	/* The DSP EQ coefficients depend on fs: re-upload them.  A failure
+	 * does not fail the stream, which is already re-pointed: it is
+	 * retried at the next hw_params.
+	 */
+	if (new_rate || chip->eq_stale) {
+		ret = bf_eq_reupload(chip);
+		chip->eq_stale = ret < 0;
+		if (ret < 0)
+			dev_warn(&chip->dev->dev,
+				 "EQ upload at %u Hz failed: %d\n",
+				 chip->rate, ret);
 	}
 	/* The first direction to be set up chooses the URB size and count
 	 * from its period; the other one then needs a period at least as
@@ -1320,7 +1335,7 @@ static int babyface_pcm_hw_params(struct snd_pcm_substream *subs,
 		chip->stream_users++;
 	}
 
-	return ret;
+	return 0;
 }
 
 /* The last substream to be released stops the session. */
@@ -1496,8 +1511,6 @@ module_param(frames_per_urb, int, 0444);
 MODULE_PARM_DESC(frames_per_urb, "Largest URB in audio frames, 8..1024 (256 = default); the period chooses the size below it.");
 module_param(urb_frames_min, int, 0444);
 MODULE_PARM_DESC(urb_frames_min, "Smallest URB in audio frames, 8..1024 (32 = default, 16 = low-latency floor).");
-module_param(urb_split, int, 0444);
-MODULE_PARM_DESC(urb_split, "Split the period into two URBs, queueing 1.5 periods instead of 2: 0 = auto (default), 1 = never, 2 = always.");
 module_param(nurbs, int, 0444);
 MODULE_PARM_DESC(nurbs, "Most URBs in flight per direction, 2..16 (8 = default).");
 module_param(panel_poll_ms, int, 0444);
@@ -1660,7 +1673,7 @@ static int babyface_probe(struct usb_interface *intf,
 	struct snd_card *card;
 	struct snd_pcm *pcm;
 	unsigned int urbsize;
-	bool preamp_read;
+	bool preamp_read, alt_set = false;
 	u8 st[4];
 	unsigned int slot;
 	int i, err;
@@ -1774,6 +1787,7 @@ static int babyface_probe(struct usb_interface *intf,
 		dev_err(&intf->dev, "usb_set_interface failed: %d\n", err);
 		goto error;
 	}
+	alt_set = true;
 
 	/* Sync the preamp state from the 0x17 readback: byte 0 mirrors
 	 * the 48V/PAD bits and the ref level, and the unit keeps them
@@ -1936,6 +1950,7 @@ static int babyface_probe(struct usb_interface *intf,
 	 * resume does not reopen it, since alsactl does not restore then.
 	 */
 	chip->panel_start = jiffies;
+	chip->panel_restore = true;
 
 	/* The DSP coefficient stream (EQ, bulk ep 0x0A) lives on interface
 	 * 1, which has a single altsetting (alt 0) already active in the
@@ -1982,6 +1997,11 @@ error:
 	usb_set_intfdata(intf, NULL);
 	bf_midi_disconnect(chip);
 	snd_card_free(chip->card);
+	/* A failed probe does not go back to alt 0 by itself: give the
+	 * interrupt bandwidth of alt 1 back to the host controller.
+	 */
+	if (alt_set)
+		usb_set_interface(dev, BF_IFACE, 0);
 	return err;
 }
 
@@ -1996,16 +2016,16 @@ static void babyface_disconnect(struct usb_interface *intf)
 	 * detach/re-attach) - tear the card down exactly once.
 	 */
 	usb_set_intfdata(intf, NULL);
-	if (chip->shutdown)
-		return;
-
-	chip->shutdown = true;
 	/* Kill the session before cancelling the work: the URB handlers
-	 * queue it, and an unplug is exactly when they see errors.  Taking
-	 * the mutex also waits out a prepare that was already past its
-	 * ->shutdown check.
+	 * queue it, and an unplug is exactly when they see errors.  Setting
+	 * ->shutdown under the mutex orders it with every control write,
+	 * prepare and hw_params, which test it under the same mutex; the
+	 * panel work tests it without the mutex, hence WRITE_ONCE().
 	 */
 	scoped_guard(mutex, &chip->mutex) {
+		if (chip->shutdown)
+			return;
+		WRITE_ONCE(chip->shutdown, true);
 		if (chip->streaming)
 			babyface_stream_kill(chip);
 	}

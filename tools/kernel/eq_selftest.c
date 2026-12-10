@@ -304,6 +304,37 @@ int main(void)
 		}
 	}
 
+	/* Edges: three +24 dB shelves saturate the shared gain instead of
+	 * wrapping it negative; 0 Hz is an inactive band; at 32 kHz a band
+	 * at 16-20 kHz stays below Nyquist and gives the same words as the
+	 * held frequency.
+	 */
+	{
+		int32_t w[5], w2[5], sh = BF_EQ_Q27;
+		int k, same = 1;
+
+		for (k = 0; k < 3; k++) {
+			bf_eq_band_words(w, 3, 10000, 70, 240, 48000);
+			sh = bf_eq_cascade(sh, w[4]);
+		}
+		bf_eq_band_words(w, 1, 0, 70, 120, 48000);
+		printf("edges: 3x+24dB shared=0x%X, 0Hz c0=%d c4=0x%X\n",
+		       (unsigned int)sh, w[0], (unsigned int)w[4]);
+		if (sh <= 0 || w[0] || w[1] || w[2] || w[3] ||
+		    w[4] != BF_EQ_Q27) {
+			printf("ERR edge check failed\n");
+			fails++;
+		}
+		bf_eq_band_words(w, 1, 20000, 70, 60, 32000);
+		bf_eq_band_words(w2, 1, 15680, 70, 60, 32000);
+		for (k = 0; k < 5; k++)
+			same &= w[k] == w2[k];
+		if (!same) {
+			printf("ERR Nyquist hold failed\n");
+			fails++;
+		}
+	}
+
 	if (!fails)
 		printf("ok — eq selftest PASS\n");
 	else
