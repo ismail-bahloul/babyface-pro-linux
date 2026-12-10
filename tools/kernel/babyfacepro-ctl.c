@@ -34,7 +34,7 @@
  * Every write here carries a 16-bit level and leaves them at 0.
  */
 
-const struct bf_source bf_sources[14] = {
+static const struct bf_source bf_sources[14] = {
 	{ "AN1",     0,  0 },
 	{ "AN2",     1,  1 },
 	{ "AN3",     2,  2 },
@@ -75,7 +75,7 @@ static const u16 bf_twelfth[12] = {
 	0x16a1, 0x17f9, 0x1966, 0x1ae9, 0x1c82, 0x1e34,
 };
 
-int bf_master_16bit(int half_db)
+static int bf_master_16bit(int half_db)
 {
 	int k = half_db / 12;
 	int n = half_db % 12;
@@ -96,7 +96,7 @@ int bf_master_16bit(int half_db)
 }
 
 /* A master control step (BF_MASTER_STEP_*) -> the two registers. */
-u8 bf_master_reg8(unsigned int step)
+static u8 bf_master_reg8(unsigned int step)
 {
 	if (step == 0)
 		return BF_MASTER_MUTE;
@@ -104,7 +104,7 @@ u8 bf_master_reg8(unsigned int step)
 			 BF_MASTER_8_MIN, 0xff);
 }
 
-u16 bf_master_reg16(unsigned int step)
+static u16 bf_master_reg16(unsigned int step)
 {
 	if (step == 0)
 		return 0;
@@ -3369,6 +3369,7 @@ static void bf_panel_out_resync(struct snd_usb_babyface *chip)
 {
 	int out, ch;
 	int db[2];
+	u16 dim;
 
 	if (!chip->panel_out_resync ||
 	    ktime_ms_delta(ktime_get(), chip->panel_out_wheel_t) <
@@ -3378,29 +3379,18 @@ static void bf_panel_out_resync(struct snd_usb_babyface *chip)
 	guard(mutex)(&chip->mutex);
 	chip->panel_out_resync = false;
 	out = chip->panel_out_wheel_out;
+	dim = (out == chip->main_out && chip->dim) ? chip->dim_steps : 0;
 	for (ch = 0; ch < 2; ch++) {
 		if (chip->master[out][ch] != chip->panel_master_last[out][ch])
 			return;
-		db[ch] = chip->panel_out_hdb[out][ch];
+		/* The level on the wire: lower by DIM's cut. */
+		db[ch] = chip->panel_out_hdb[out][ch] - dim;
 		if (db[ch] < BF_OUT_WHEEL_8BIT_MIN)
 			return;
 	}
-	if (!chip->muted[out]) {
-		u16 dim = (out == chip->main_out && chip->dim) ? chip->dim_steps : 0;
-
-		bf_vendor_write(chip, BF_REQ_GAIN,
-				bf_out_reg8(false, dim, chip->master[out][0]),
-				BF_REG_MASTER_8 + 2 * out);
-		bf_vendor_write(chip, BF_REQ_GAIN,
-				bf_out_reg8(false, dim, chip->master[out][1]),
-				BF_REG_MASTER_8 + 2 * out + 1);
-		bf_vendor_write(chip, BF_REQ_CROSSPOINT,
-				bf_out_reg16(false, dim, chip->master[out][0]),
-				BF_REG_MASTER_16 + 2 * out);
-		bf_vendor_write(chip, BF_REQ_CROSSPOINT,
-				bf_out_reg16(false, dim, chip->master[out][1]),
-				BF_REG_MASTER_16 + 2 * out + 1);
-	}
+	if (!chip->muted[out])
+		bf_master_write(chip, out, false, dim, chip->master[out][0],
+				chip->master[out][1]);
 }
 
 /* IN-mode wheel: the gain of the SELECT-chosen channel(s) of the
@@ -4348,8 +4338,8 @@ static s32 bf_eq_cascade(s32 acc, s32 band_c4)
  * type: 1 bell, 2 low shelf, 3 high shelf.  freq_hz, fs in Hz;
  * q100 = Q x 100; gain_x10 = dB x 10.  fs is the stream rate.
  */
-void bf_eq_band_words(s32 *w, int type, s32 freq_hz, s32 q100,
-		      s32 gain_x10, s32 fs)
+static void bf_eq_band_words(s32 *w, int type, s32 freq_hz, s32 q100,
+			     s32 gain_x10, s32 fs)
 {
 	s64 f = freq_hz;
 	s64 w0, c, s, u, su, cu, alpha, A, sq;
