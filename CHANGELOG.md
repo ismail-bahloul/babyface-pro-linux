@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+### Fixed
+- After a resume, stereo sources keep their width: the driver zeroed the
+  cross registers right after restoring them.
+- DIM: a fader at its bottom (muted) stays muted when DIM is on, and the
+  dimmed output stays dimmed while a resume writes the rest of the state.
+- Front panel: SET switches 48 V only in IN mode; in OUT mode it could
+  toggle phantom power on the last IN pair.
+- Front panel: an OUT wheel count past 0x9f is no longer taken as an IN
+  turn (which changed a preamp gain), and a click that arrives with an
+  IN, OUT or SELECT change no longer goes to the previous target.
+- EQ: several bands boosting together no longer wrap the strip's gain to
+  a negative value, a band at 0 Hz is off, and at 32 kHz a band above
+  16 kHz is held below Nyquist instead of becoming unstable.
+- A failed EQ upload after a rate change no longer fails the stream
+  setup; it is retried.
+- Stopping a stream no longer reports a false stream error when a URB
+  completes during the stop.
+- A failed probe gives the USB bandwidth back.
+- A master write that fails halfway puts the previous level back.
+
+### Removed
+- The `urb_split` module parameter. Its forced mode queued too few URBs
+  for large periods; the automatic split stays.
+
 ## 0.2.9 (2026-12-09)
 
 ### Fixed

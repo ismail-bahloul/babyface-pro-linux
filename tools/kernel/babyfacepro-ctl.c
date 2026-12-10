@@ -1684,6 +1684,7 @@ static int bf_cue_get(struct snd_kcontrol *kctl,
 {
 	struct snd_usb_babyface *chip = snd_kcontrol_chip(kctl);
 
+	guard(mutex)(&chip->mutex);
 	ucontrol->value.enumerated.item[0] = chip->cue;
 	return 0;
 }
@@ -1806,6 +1807,7 @@ static int bf_host_fx_get(struct snd_kcontrol *kctl,
 {
 	struct snd_usb_babyface *chip = snd_kcontrol_chip(kctl);
 
+	guard(mutex)(&chip->mutex);
 	ucontrol->value.integer.value[0] = chip->host_fx;
 	return 0;
 }
@@ -1843,6 +1845,7 @@ static int bf_eq_record_get(struct snd_kcontrol *kctl,
 {
 	struct snd_usb_babyface *chip = snd_kcontrol_chip(kctl);
 
+	guard(mutex)(&chip->mutex);
 	ucontrol->value.integer.value[0] = !chip->eq_not_recorded;
 	return 0;
 }
@@ -1883,6 +1886,7 @@ static int bf_meter_post_fx_get(struct snd_kcontrol *kctl,
 {
 	struct snd_usb_babyface *chip = snd_kcontrol_chip(kctl);
 
+	guard(mutex)(&chip->mutex);
 	ucontrol->value.integer.value[0] = chip->meter_post_fx;
 	return 0;
 }
@@ -2112,6 +2116,7 @@ static int bf_dim_level_get(struct snd_kcontrol *kctl,
 {
 	struct snd_usb_babyface *chip = snd_kcontrol_chip(kctl);
 
+	guard(mutex)(&chip->mutex);
 	ucontrol->value.integer.value[0] = chip->dim_steps / 2;
 	return 0;
 }
@@ -2178,6 +2183,7 @@ static int bf_main_mono_get(struct snd_kcontrol *kctl,
 {
 	struct snd_usb_babyface *chip = snd_kcontrol_chip(kctl);
 
+	guard(mutex)(&chip->mutex);
 	ucontrol->value.integer.value[0] = chip->main_mono;
 	return 0;
 }
@@ -2361,6 +2367,7 @@ static int bf_fxs_get(struct snd_kcontrol *kctl,
 {
 	struct snd_usb_babyface *chip = snd_kcontrol_chip(kctl);
 
+	guard(mutex)(&chip->mutex);
 	ucontrol->value.integer.value[0] = chip->fxs[kctl->private_value];
 	return 0;
 }
@@ -2441,6 +2448,7 @@ static int bf_main_out_get(struct snd_kcontrol *kctl,
 {
 	struct snd_usb_babyface *chip = snd_kcontrol_chip(kctl);
 
+	guard(mutex)(&chip->mutex);
 	ucontrol->value.enumerated.item[0] = chip->main_out;
 	return 0;
 }
@@ -2544,6 +2552,7 @@ static int bf_fxr_get(struct snd_kcontrol *kctl,
 {
 	struct snd_usb_babyface *chip = snd_kcontrol_chip(kctl);
 
+	guard(mutex)(&chip->mutex);
 	ucontrol->value.integer.value[0] = chip->fxr[kctl->private_value];
 	return 0;
 }
