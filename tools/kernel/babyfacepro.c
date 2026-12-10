@@ -338,9 +338,6 @@ int babyface_restore_state(struct snd_usb_babyface *chip)
 			if (ret < 0)
 				return ret;
 		}
-		ret = bf_crosspoint_clear_cross(chip, out);
-		if (ret < 0)
-			return ret;
 	}
 
 	/* The rate (family register), then the varispeed ratio, which is
@@ -1866,6 +1863,7 @@ static int babyface_probe(struct usb_interface *intf,
 	 * resume does not reopen it, since alsactl does not restore then.
 	 */
 	chip->panel_start = jiffies;
+	chip->panel_restore = true;
 
 	/* The DSP coefficient stream (EQ, bulk ep 0x0A) lives on interface
 	 * 1, which has a single altsetting (alt 0) already active in the
@@ -1923,16 +1921,16 @@ static void babyface_disconnect(struct usb_interface *intf)
 	 * detach/re-attach) - tear the card down exactly once.
 	 */
 	usb_set_intfdata(intf, NULL);
-	if (chip->shutdown)
-		return;
-
-	chip->shutdown = true;
 	/* Kill the session before cancelling the work: the URB handlers
-	 * queue it, and an unplug is exactly when they see errors.  Taking
-	 * the mutex also waits out a prepare that was already past its
-	 * ->shutdown check.
+	 * queue it, and an unplug is exactly when they see errors.  Setting
+	 * ->shutdown under the mutex orders it with every control write,
+	 * prepare and hw_params, which test it under the same mutex; the
+	 * panel work tests it without the mutex, hence WRITE_ONCE().
 	 */
 	scoped_guard(mutex, &chip->mutex) {
+		if (chip->shutdown)
+			return;
+		WRITE_ONCE(chip->shutdown, true);
 		if (chip->streaming)
 			babyface_stream_kill(chip);
 	}

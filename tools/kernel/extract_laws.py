@@ -40,6 +40,8 @@ typedef int64_t s64;
 #define ARRAY_SIZE(a)		(sizeof(a) / sizeof((a)[0]))
 #define clamp(v, lo, hi)	({ __auto_type _v = (v); \\
 				   _v < (lo) ? (lo) : _v > (hi) ? (hi) : _v; })
+#define clamp_t(t, v, lo, hi)	clamp((t)(v), (t)(lo), (t)(hi))
+#define S32_MAX			INT32_MAX
 #define ilog2(n)		(63 - __builtin_clzll((unsigned long long)(n)))
 #define div_s64(a, b)		((s64)(a) / (s32)(b))
 #define div64_s64(a, b)		((s64)(a) / (s64)(b))
