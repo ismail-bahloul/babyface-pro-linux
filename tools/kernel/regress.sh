@@ -195,9 +195,14 @@ else
 fi
 
 bf_dev() {
-	# Name of the bound interface (e.g. 3-1:1.5): the uevent file's parent dir.
-	grep -l "PRODUCT=2a39/3fc0" /sys/bus/usb/drivers/snd-usb-babyface-pro/*/uevent 2>/dev/null | \
-		head -1 | sed 's|/uevent$||' | xargs basename 2>/dev/null
+	# Name of the bound audio interface (e.g. 3-1:1.5).  Interface 5
+	# only: the driver also holds the MIDI interface (1.2), and
+	# unbinding that one does not take the card down.
+	for d in /sys/bus/usb/drivers/snd-usb-babyface-pro/*:*; do
+		[ "$(cat "$d/bInterfaceNumber" 2>/dev/null)" = 05 ] &&
+			grep -q "PRODUCT=2a39/3fc0" "$d/uevent" 2>/dev/null &&
+			{ basename "$d"; return; }
+	done
 }
 
 # --- mixer cache restore --------------------------------------------------
