@@ -249,6 +249,7 @@ static int bf_master_get(struct snd_kcontrol *kctl,
 	struct snd_usb_babyface *chip = snd_kcontrol_chip(kctl);
 	int out = bf_master_out[kctl->private_value];
 
+	guard(mutex)(&chip->mutex);
 	ucontrol->value.integer.value[0] = chip->master[out][0];
 	ucontrol->value.integer.value[1] = chip->master[out][1];
 	return 0;
@@ -402,6 +403,8 @@ static int bf_mute_get(struct snd_kcontrol *kctl,
 {
 	struct snd_usb_babyface *chip = snd_kcontrol_chip(kctl);
 	int out = bf_master_out[kctl->private_value];
+
+	guard(mutex)(&chip->mutex);
 
 	/* ALSA convention: 1 = enabled (sound on) = not muted. */
 	ucontrol->value.integer.value[0] = !chip->muted[out];
@@ -619,6 +622,7 @@ static int bf_xpoint_get(struct snd_kcontrol *kctl,
 	int out = kctl->private_value >> 8;
 	int src = kctl->private_value & 0xff;
 
+	guard(mutex)(&chip->mutex);
 	ucontrol->value.integer.value[0] = chip->xpoint[out][src][0];
 	ucontrol->value.integer.value[1] = chip->xpoint[out][src][1];
 	return 0;
@@ -830,6 +834,7 @@ static int bf_phase_get(struct snd_kcontrol *kctl,
 	struct snd_usb_babyface *chip = snd_kcontrol_chip(kctl);
 	int mic = kctl->private_value;
 
+	guard(mutex)(&chip->mutex);
 	ucontrol->value.integer.value[0] = chip->phase[mic];
 	return 0;
 }
@@ -875,6 +880,7 @@ static int bf_split_get(struct snd_kcontrol *kctl,
 	struct snd_usb_babyface *chip = snd_kcontrol_chip(kctl);
 	int pb = kctl->private_value;
 
+	guard(mutex)(&chip->mutex);
 	ucontrol->value.integer.value[0] = chip->split[pb];
 	return 0;
 }
@@ -1030,6 +1036,7 @@ static int bf_trim_get(struct snd_kcontrol *kctl, struct snd_ctl_elem_value *uco
 	struct snd_usb_babyface *chip = snd_kcontrol_chip(kctl);
 	int mic = kctl->private_value;
 
+	guard(mutex)(&chip->mutex);
 	ucontrol->value.integer.value[0] = chip->trim[mic];
 	return 0;
 }
@@ -1161,6 +1168,7 @@ static int bf_phantom_get(struct snd_kcontrol *kctl,
 {
 	struct snd_usb_babyface *chip = snd_kcontrol_chip(kctl);
 
+	guard(mutex)(&chip->mutex);
 	ucontrol->value.integer.value[0] =
 		!!(chip->preamp & kctl->private_value);
 	return 0;
@@ -1217,6 +1225,7 @@ static int bf_reflevel_get(struct snd_kcontrol *kctl,
 {
 	struct snd_usb_babyface *chip = snd_kcontrol_chip(kctl);
 
+	guard(mutex)(&chip->mutex);
 	ucontrol->value.enumerated.item[0] = chip->ref_level[0];
 	ucontrol->value.enumerated.item[1] = chip->ref_level[1];
 	return 0;
@@ -1321,6 +1330,8 @@ static int bf_gain_get(struct snd_kcontrol *kctl,
 {
 	struct snd_usb_babyface *chip = snd_kcontrol_chip(kctl);
 	int mic = kctl->private_value;
+
+	guard(mutex)(&chip->mutex);
 
 	/* chip->gain[] tracks the dB; the packed register value is derived
 	 * at write time (bf_gain_raw).
@@ -1461,6 +1472,7 @@ static int bf_pitch_get(struct snd_kcontrol *kctl,
 {
 	struct snd_usb_babyface *chip = snd_kcontrol_chip(kctl);
 
+	guard(mutex)(&chip->mutex);
 	ucontrol->value.integer.value[0] = chip->pitch;
 	return 0;
 }
@@ -1499,6 +1511,7 @@ static int bf_loopback_get(struct snd_kcontrol *kctl,
 	struct snd_usb_babyface *chip = snd_kcontrol_chip(kctl);
 	int out = kctl->private_value;
 
+	guard(mutex)(&chip->mutex);
 	ucontrol->value.integer.value[0] = chip->loopback[out];
 	return 0;
 }
@@ -1567,6 +1580,7 @@ static int bf_an12_get(struct snd_kcontrol *kctl,
 {
 	struct snd_usb_babyface *chip = snd_kcontrol_chip(kctl);
 
+	guard(mutex)(&chip->mutex);
 	ucontrol->value.integer.value[0] = chip->an12;
 	return 0;
 }
@@ -1618,6 +1632,7 @@ static int bf_clock_get(struct snd_kcontrol *kctl,
 {
 	struct snd_usb_babyface *chip = snd_kcontrol_chip(kctl);
 
+	guard(mutex)(&chip->mutex);
 	ucontrol->value.enumerated.item[0] = chip->clock_optical ? 1 : 0;
 	return 0;
 }
@@ -1740,6 +1755,7 @@ static int bf_optical_get(struct snd_kcontrol *kctl,
 {
 	struct snd_usb_babyface *chip = snd_kcontrol_chip(kctl);
 
+	guard(mutex)(&chip->mutex);
 	ucontrol->value.enumerated.item[0] = chip->optical_spdif ? 1 : 0;
 	return 0;
 }
@@ -1897,6 +1913,7 @@ static int bf_link_get(struct snd_kcontrol *kctl,
 {
 	struct snd_usb_babyface *chip = snd_kcontrol_chip(kctl);
 
+	guard(mutex)(&chip->mutex);
 	ucontrol->value.integer.value[0] = chip->linked;
 	return 0;
 }
@@ -1947,6 +1964,7 @@ static int bf_ms_get(struct snd_kcontrol *kctl,
 {
 	struct snd_usb_babyface *chip = snd_kcontrol_chip(kctl);
 
+	guard(mutex)(&chip->mutex);
 	ucontrol->value.integer.value[0] = chip->ms_proc;
 	return 0;
 }
@@ -2002,6 +2020,7 @@ static int bf_dim_get(struct snd_kcontrol *kctl,
 {
 	struct snd_usb_babyface *chip = snd_kcontrol_chip(kctl);
 
+	guard(mutex)(&chip->mutex);
 	ucontrol->value.integer.value[0] = chip->dim;
 	return 0;
 }
@@ -2207,6 +2226,7 @@ static int bf_xwidth_get(struct snd_kcontrol *kctl,
 {
 	struct snd_usb_babyface *chip = snd_kcontrol_chip(kctl);
 
+	guard(mutex)(&chip->mutex);
 	ucontrol->value.integer.value[0] = chip->xwidth[kctl->private_value];
 	return 0;
 }
@@ -2286,6 +2306,7 @@ static int bf_fx_send_get(struct snd_kcontrol *kctl,
 {
 	struct snd_usb_babyface *chip = snd_kcontrol_chip(kctl);
 
+	guard(mutex)(&chip->mutex);
 	ucontrol->value.integer.value[0] = chip->fxs[0];
 	return 0;
 }
@@ -3062,13 +3083,16 @@ static void bf_panel_mix_wheel(struct snd_usb_babyface *chip, int delta)
 	u16 raw;
 	int i;
 
+	/* Locked before the selection is read: a "Front Panel Selection"
+	 * write in between would re-seed the level for another channel.
+	 */
+	guard(mutex)(&chip->mutex);
 	n = bf_panel_mix_targets(chip, targets);
 	if (!n) {
 		bf_panel_sel_hint(chip);
 		return;
 	}
 
-	guard(mutex)(&chip->mutex);
 	db2 = clamp(chip->panel_mix_db2 + delta, BF_FADER_DB2_INF, 12);
 	chip->panel_mix_db2 = db2;
 	raw = bf_fader_db2_to_raw(db2);
@@ -3389,13 +3413,15 @@ static void bf_panel_out_resync(struct snd_usb_babyface *chip)
  */
 static void bf_panel_gain_wheel(struct snd_usb_babyface *chip, int delta)
 {
-	int in = READ_ONCE(chip->panel_in);
-	int sel = READ_ONCE(chip->panel_select);
-	int base = in == 2 ? 2 : 0;
+	int in, sel, base;
 	u8 mics[2];
 	int n = 0;
 	int i;
 
+	guard(mutex)(&chip->mutex);
+	in = READ_ONCE(chip->panel_in);
+	sel = READ_ONCE(chip->panel_select);
+	base = in == 2 ? 2 : 0;
 	if (in == 3)
 		return;
 	if (sel == 3) {
@@ -3406,7 +3432,6 @@ static void bf_panel_gain_wheel(struct snd_usb_babyface *chip, int delta)
 	if (sel == 2)
 		mics[n++] = base + 1;
 
-	guard(mutex)(&chip->mutex);
 	for (i = 0; i < n; i++) {
 		int mic = mics[i];
 		int db = clamp((int)chip->gain[mic] + delta,
@@ -3477,11 +3502,13 @@ static void bf_panel_balance_wheel(struct snd_usb_babyface *chip, int delta)
  */
 static void bf_panel_set_phantom(struct snd_usb_babyface *chip)
 {
-	int sel = READ_ONCE(chip->panel_select);
+	int sel;
 	u16 bits = 0;
 	u16 old;
 	int m;
 
+	guard(mutex)(&chip->mutex);
+	sel = READ_ONCE(chip->panel_select);
 	if (READ_ONCE(chip->panel_mix) || READ_ONCE(chip->panel_in) != 1)
 		return;
 	if (sel == 3) {
@@ -3493,7 +3520,6 @@ static void bf_panel_set_phantom(struct snd_usb_babyface *chip)
 	if (sel != 0)
 		bits |= BF_PREAMP_48V_MIC2;
 
-	guard(mutex)(&chip->mutex);
 	old = chip->preamp;
 	/* One channel selected: toggle it.  Both selected: ALIGN both to
 	 * the same state, so repeated SET presses cycle all-on <-> all-off
@@ -3570,6 +3596,26 @@ static bool bf_panel_sel_held(struct snd_usb_babyface *chip)
 			     msecs_to_jiffies(BF_PANEL_SEL_HOLD_MS));
 }
 
+/* byte2's mode class: 0 = fader (0x0x), 1 = OUT, 2 = IN (0x4x/0x5x/0x6x).
+ * The OUT counter is a full byte (cap_set2.pcap) that starts at 0x80:
+ * every value with bit 7 is OUT, including a carry past 0x9f, and none
+ * of them is an IN position.
+ */
+static u8 bf_panel_cls(u8 b2)
+{
+	if (b2 & 0x80)
+		return 1;
+	return (b2 >> 4) == 0x0 ? 0 : 2;
+}
+
+/* The IN position in byte2, 0 when byte2 holds none (fader or OUT). */
+static int bf_panel_in_pos(u8 b2)
+{
+	if (b2 & 0x80)
+		return 0;
+	return bf_panel_in_decode((b2 >> BF_PANEL_IN_SHIFT) & 0x7);
+}
+
 static void bf_panel_tick(struct snd_usb_babyface *chip)
 {
 	u8 st[4];
@@ -3586,7 +3632,7 @@ static void bf_panel_tick(struct snd_usb_babyface *chip)
 		chip->panel_seen = true;
 		memcpy(chip->panel_prev, st, sizeof(st));
 		/* Seed the state controls from the first snapshot. */
-		in = bf_panel_in_decode((st[2] >> BF_PANEL_IN_SHIFT) & 0x7);
+		in = bf_panel_in_pos(st[2]);
 		scoped_guard(mutex, &chip->mutex) {
 			if (in)
 				WRITE_ONCE(chip->panel_in, in);
@@ -3630,19 +3676,24 @@ static void bf_panel_tick(struct snd_usb_babyface *chip)
 	 * while the mode class is unchanged.  A mode switch (IN 0x4x ->
 	 * fader 0x0x on a MIX press, or the OUT counter carrying 0x8F ->
 	 * 0x90 - the OUT counter is a full byte, cap_set2.pcap) must not
-	 * be read as a wheel jump.  Class: 0 = fader (0x0x), 1 = OUT
-	 * (0x8x/0x9x), 2 = IN (0x4x/0x5x/0x6x).
+	 * be read as a wheel jump (see bf_panel_cls()).
 	 */
-	cls = (st[2] >> 4) == 0x8 || (st[2] >> 4) == 0x9 ? 1 :
-	      (st[2] >> 4) == 0x0 ? 0 : 2;
-	pcls = (chip->panel_prev[2] >> 4) == 0x8 ||
-	       (chip->panel_prev[2] >> 4) == 0x9 ? 1 :
-	       (chip->panel_prev[2] >> 4) == 0x0 ? 0 : 2;
+	cls = bf_panel_cls(st[2]);
+	pcls = bf_panel_cls(chip->panel_prev[2]);
 	delta = (int)(st[2] & 0x0f) - (int)(chip->panel_prev[2] & 0x0f);
 	if (delta > 8)
 		delta -= 16;
 	else if (delta < -8)
 		delta += 16;
+	/* A SELECT released in this same poll no longer holds. */
+	if (st[3] != BF_PANEL_FLASH_SELECT)
+		chip->panel_sel_down = false;
+	/* Nor is a click read as a turn when the IN pair or the output
+	 * changed in the same poll: it would go to the one left behind.
+	 */
+	if (bf_panel_in_pos(st[2]) != bf_panel_in_pos(chip->panel_prev[2]) ||
+	    (st[1] & 0x07) != (chip->panel_prev[1] & 0x07))
+		delta = 0;
 	if (delta && cls == pcls) {
 		WRITE_ONCE(chip->panel_wheel,
 			   clamp(READ_ONCE(chip->panel_wheel) + delta,
@@ -3668,7 +3719,7 @@ static void bf_panel_tick(struct snd_usb_babyface *chip)
 	/* Selections - keep the previous when the field is not in range
 	 * (the fader-mode readback drops the IN position bits).
 	 */
-	in = bf_panel_in_decode((st[2] >> BF_PANEL_IN_SHIFT) & 0x7);
+	in = bf_panel_in_pos(st[2]);
 	if (in && in != READ_ONCE(chip->panel_in)) {
 		scoped_guard(mutex, &chip->mutex) {
 			WRITE_ONCE(chip->panel_in, in);
@@ -3737,10 +3788,12 @@ static void bf_panel_tick(struct snd_usb_babyface *chip)
 	}
 
 	/* SET (A) press: host-side 48V phantom toggle on the
-	 * SELECT-chosen mic(s) (see bf_panel_set_phantom).
+	 * SELECT-chosen mic(s) (see bf_panel_set_phantom).  In IN mode
+	 * only: panel_in keeps the last IN pair through OUT mode, and a SET
+	 * there must not switch 48V on a mic nobody is looking at.
 	 */
 	if (st[3] == BF_PANEL_FLASH_SET &&
-	    chip->panel_prev[3] != BF_PANEL_FLASH_SET)
+	    chip->panel_prev[3] != BF_PANEL_FLASH_SET && cls == 2)
 		bf_panel_set_phantom(chip);
 
 	/* DIM is a software-assignable button. Report presses without
@@ -3771,16 +3824,25 @@ static void bf_panel_tick(struct snd_usb_babyface *chip)
 		    chip->panel_prev[3] != BF_PANEL_FLASH_MIX;
 	fader_now = (st[2] >> 4) == 0x0;
 
+	/* The 0x17 writes below go under the mutex, like every other 0x17
+	 * write: a preamp write and its 0x21 commit must not have one of
+	 * these in between.
+	 */
 	if (mix_flash) {
 		if (READ_ONCE(chip->panel_mix)) {
-			bf_vendor_write(chip, BF_REQ_PREAMP, 0x0400, 0x8000);
-			bf_vendor_write(chip, BF_REQ_PREAMP, 0x0400, 0x8080);
+			scoped_guard(mutex, &chip->mutex) {
+				bf_vendor_write(chip, BF_REQ_PREAMP, 0x0400,
+						0x8000);
+				bf_vendor_write(chip, BF_REQ_PREAMP, 0x0400,
+						0x8080);
+			}
 			WRITE_ONCE(chip->panel_mix, false);
 			WRITE_ONCE(chip->panel_saw_fader, false);
 		} else {
 			u8 targets[2];
 			int disp, m, n;
 
+			guard(mutex)(&chip->mutex);
 			bf_vendor_write(chip, BF_REQ_PREAMP, 0x8480, 0x8c80);
 			WRITE_ONCE(chip->panel_mix, true);
 			/* Seed the monitoring level at the reference
@@ -3789,7 +3851,6 @@ static void bf_panel_tick(struct snd_usb_babyface *chip)
 			 * the first SELECT-chosen channel of the IN pair;
 			 * Opt = the AS1/2 pair).
 			 */
-			guard(mutex)(&chip->mutex);
 			bf_panel_mix_seed(chip);
 			/* Seed the VU display shadow at the CURRENT level
 			 * (cap_panel.pcap: TotalMix writes the display value
@@ -3822,8 +3883,10 @@ static void bf_panel_tick(struct snd_usb_babyface *chip)
 	} else if (READ_ONCE(chip->panel_mix) && READ_ONCE(chip->panel_saw_fader) &&
 		   st[3] != BF_PANEL_FLASH_MIX) {
 		/* device left fader mode by itself (IN/OUT/SET press) */
-		bf_vendor_write(chip, BF_REQ_PREAMP, 0x0400, 0x8000);
-		bf_vendor_write(chip, BF_REQ_PREAMP, 0x0400, 0x8080);
+		scoped_guard(mutex, &chip->mutex) {
+			bf_vendor_write(chip, BF_REQ_PREAMP, 0x0400, 0x8000);
+			bf_vendor_write(chip, BF_REQ_PREAMP, 0x0400, 0x8080);
+		}
 		WRITE_ONCE(chip->panel_mix, false);
 		WRITE_ONCE(chip->panel_saw_fader, false);
 		bf_panel_notify(chip, BF_PANEL_KCTL_MIX);
@@ -3981,7 +4044,10 @@ static int bf_panel_select_get(struct snd_kcontrol *kctl,
 {
 	struct snd_usb_babyface *chip = snd_kcontrol_chip(kctl);
 
-	s8 sel = READ_ONCE(chip->panel_sel[kctl->private_value]);
+	s8 sel;
+
+	guard(mutex)(&chip->mutex);
+	sel = chip->panel_sel[kctl->private_value];
 
 	ucontrol->value.enumerated.item[0] = sel >= 0 ? sel : 4;
 	return 0;
@@ -4601,6 +4667,7 @@ static int bf_eq_get(struct snd_kcontrol *kctl,
 	int band = (param - 1) % 3;
 	s32 *v = NULL;
 
+	guard(mutex)(&chip->mutex);
 	switch (param) {
 	case 0:
 		break;

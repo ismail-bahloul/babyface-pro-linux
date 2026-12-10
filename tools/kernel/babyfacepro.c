@@ -632,6 +632,11 @@ resubmit:
 	if (!READ_ONCE(chip->streaming))
 		return;
 	ret = usb_submit_urb(urb, GFP_ATOMIC);
+	/* The kill can start between the test above and the submit: the
+	 * URB is then refused with -EPERM, which is the stop, not an error.
+	 */
+	if (ret == -EPERM && !READ_ONCE(chip->streaming))
+		return;
 	if (ret < 0) {
 		dev_err_ratelimited(&chip->dev->dev,
 				    "IN resubmit failed: %d\n", ret);
@@ -679,6 +684,13 @@ resubmit:
 	if (!READ_ONCE(chip->streaming))
 		return;
 	ret = usb_submit_urb(urb, GFP_ATOMIC);
+	/* The kill can start between the test above and the submit: the
+	 * URB is then refused with -EPERM, which is the stop, not an error.
+	 */
+	if (ret == -EPERM && !READ_ONCE(chip->streaming)) {
+		bf_out_lost(chip);
+		return;
+	}
 	if (ret < 0) {
 		dev_err_ratelimited(&chip->dev->dev,
 				    "OUT resubmit failed: %d\n", ret);
@@ -702,6 +714,10 @@ void babyface_stream_kill(struct snd_usb_babyface *chip)
 		usb_kill_urb(chip->urbs_in[i]);
 		usb_kill_urb(chip->urbs_out[i]);
 	}
+	/* Errors of the session that is gone, such as one counted by a
+	 * handler that raced the kill, must not stop the next one.
+	 */
+	atomic_set(&chip->urb_err, 0);
 	chip->stream_stopped = ktime_get();
 }
 
@@ -1255,12 +1271,20 @@ static int babyface_pcm_hw_params(struct snd_pcm_substream *subs,
 		new_rate = true;
 		chip->alt = r->alt;
 		chip->frame_bytes = r->frame_bytes;
-		/* The DSP EQ coefficients depend on fs: re-upload. */
-		ret = bf_eq_reupload(chip);
-		if (ret < 0)
-			return ret;
 		dev_dbg(&chip->dev->dev, "rate %u Hz (alt %u)\n",
 			chip->rate, chip->alt);
+	}
+	/* The DSP EQ coefficients depend on fs: re-upload them.  A failure
+	 * does not fail the stream, which is already re-pointed: it is
+	 * retried at the next hw_params.
+	 */
+	if (new_rate || chip->eq_stale) {
+		ret = bf_eq_reupload(chip);
+		chip->eq_stale = ret < 0;
+		if (ret < 0)
+			dev_warn(&chip->dev->dev,
+				 "EQ upload at %u Hz failed: %d\n",
+				 chip->rate, ret);
 	}
 	/* The first direction to be set up chooses the URB size and count
 	 * from its period; the other one then needs a period at least as
@@ -1317,7 +1341,7 @@ static int babyface_pcm_hw_params(struct snd_pcm_substream *subs,
 		chip->stream_users++;
 	}
 
-	return ret;
+	return 0;
 }
 
 /* The last substream to be released stops the session. */
@@ -1657,7 +1681,7 @@ static int babyface_probe(struct usb_interface *intf,
 	struct snd_card *card;
 	struct snd_pcm *pcm;
 	unsigned int urbsize;
-	bool preamp_read;
+	bool preamp_read, alt_set = false;
 	u8 st[4];
 	unsigned int slot;
 	int i, err;
@@ -1771,6 +1795,7 @@ static int babyface_probe(struct usb_interface *intf,
 		dev_err(&intf->dev, "usb_set_interface failed: %d\n", err);
 		goto error;
 	}
+	alt_set = true;
 
 	/* Sync the preamp state from the 0x17 readback: byte 0 mirrors
 	 * the 48V/PAD bits and the ref level, and the unit keeps them
@@ -1980,6 +2005,11 @@ error:
 	usb_set_intfdata(intf, NULL);
 	bf_midi_disconnect(chip);
 	snd_card_free(chip->card);
+	/* A failed probe does not go back to alt 0 by itself: give the
+	 * interrupt bandwidth of alt 1 back to the host controller.
+	 */
+	if (alt_set)
+		usb_set_interface(dev, BF_IFACE, 0);
 	return err;
 }
 
