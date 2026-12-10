@@ -268,16 +268,6 @@
  */
 #define BF_REG_PANEL_GAIN		0x000a
 
-/* The "cross" register block within each output: the L-registers sit at
- * odd offsets 5..23 and the R-registers at even offsets 4..22 (the stereo
- * source pairs that can be cross-linked).  bf_crosspoint_clear_cross()
- * zeroes them because the cold-init clear does not cover them.
- */
-#define BF_CROSS_L_FIRST		5
-#define BF_CROSS_L_LAST			23
-#define BF_CROSS_R_FIRST		4
-#define BF_CROSS_R_LAST			22
-
 /* Calibrated master value: 0 dB = 0x2000 (+6 dB = 0x4000).  See
  * CALIBRATION.md.  The crosspoint fader curve is DIFFERENT (0 dB =
  * 0x16a0, top 0x2d41 - see below).
@@ -523,6 +513,10 @@ struct snd_usb_babyface {
 	unsigned long panel_start;	/* jiffies at probe: the alsactl restore
 					 * window of "Front Panel Selection"
 					 */
+	bool panel_restore;		/* still in that window; the panel work
+					 * clears it, so that a jiffies wrap on
+					 * 32-bit cannot reopen it
+					 */
 	bool reprobe;			/* the unit was probed before since the
 					 * module was loaded
 					 */
@@ -609,8 +603,6 @@ int babyface_restore_state(struct snd_usb_babyface *chip);
 int bf_state_apply_flags(struct snd_usb_babyface *chip);
 
 /* babyfacepro-ctl.c */
-int bf_crosspoint_clear_cross(struct snd_usb_babyface *chip,
-			      unsigned int pair);
 int babyface_write_default_mixer(struct snd_usb_babyface *chip);
 int bf_apply_masters(struct snd_usb_babyface *chip);
 int bf_xpoint_write(struct snd_usb_babyface *chip, int out, int src,

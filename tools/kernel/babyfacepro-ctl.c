@@ -27,42 +27,12 @@
 
 #include "babyfacepro.h"
 
-/* The per-block crosspoint "cross" register clear is crosspoint/mixer-only,
- * so it lives here rather than in the core driver file.
- *
+/*
  * The two high bits of wIndex in a 0x12 write are the two lowest bits of
  * an 18-bit gain, wValue holding the rest (gain >> 2), as
  * snd_bbfpro_vol_update() splits it for this unit in class-compliant mode.
  * Every write here carries a 16-bit level and leaves them at 0.
  */
-
-/* The 0x16 cold-init clear covers only 0x00-0x3D - the "cross"
- * registers of a block (L-reg odd / R-reg even of the stereo
- * sources) survive from the previous session and would sum L+R into
- * BOTH channels of the output (mono).  Zero them explicitly: 10 odd
- * L-registers (5,7,...23) + 10 even R-registers (4,6,...22).
- */
-int bf_crosspoint_clear_cross(struct snd_usb_babyface *chip,
-			      unsigned int pair)
-{
-	int ret, k;
-
-	for (k = BF_CROSS_L_FIRST; k <= BF_CROSS_L_LAST; k += 2) {
-		ret = bf_vendor_write(chip, BF_REQ_CROSSPOINT, 0x0000,
-				      BF_REG_XPOINT_BASE_L +
-				      BF_REG_XPOINT_STRIDE * pair + k);
-		if (ret < 0)
-			return ret;
-	}
-	for (k = BF_CROSS_R_FIRST; k <= BF_CROSS_R_LAST; k += 2) {
-		ret = bf_vendor_write(chip, BF_REQ_CROSSPOINT, 0x0000,
-				      BF_REG_XPOINT_BASE_R +
-				      BF_REG_XPOINT_STRIDE * pair + k);
-		if (ret < 0)
-			return ret;
-	}
-	return 0;
-}
 
 const struct bf_source bf_sources[14] = {
 	{ "AN1",     0,  0 },
@@ -215,7 +185,9 @@ int babyface_write_default_mixer(struct snd_usb_babyface *chip)
 	 * idx_l/idx_r on the pair's block - writing the raw index on both
 	 * bases would put PB1 R on the L side and PB1 L on the R side (L+R
 	 * on both = mono).  The "cross" registers (L-reg idx_r / R-reg
-	 * idx_l) are cleared.
+	 * idx_l), which the 0x16 cold-init clear (0x00-0x3D) leaves as the
+	 * last session set them, are written too: a stereo source writes
+	 * all four of its cells, the cross ones 0 at full stereo width.
 	 */
 	for (src = 0; src < 14; src++)
 		chip->xwidth[src] = BF_WIDTH_STEREO;
@@ -230,9 +202,6 @@ int babyface_write_default_mixer(struct snd_usb_babyface *chip)
 			if (ret < 0)
 				return ret;
 		}
-		ret = bf_crosspoint_clear_cross(chip, out);
-		if (ret < 0)
-			return ret;
 	}
 
 	/* Mirror the defaults into the control cache (14 controls/output). */
@@ -255,36 +224,6 @@ int babyface_write_default_mixer(struct snd_usb_babyface *chip)
  * the six output masters + mutes from the cache; used by the state
  * restore that follows the cold init.
  */
-int bf_apply_masters(struct snd_usb_babyface *chip)
-{
-	int out, ret;
-
-	for (out = 0; out < 6; out++) {
-		u16 l = chip->muted[out] ? 0 : chip->master[out][0];
-		u16 r = chip->muted[out] ? 0 : chip->master[out][1];
-		u8 l8 = bf_master_reg8(l);
-		u8 r8 = bf_master_reg8(r);
-
-		ret = bf_vendor_write(chip, BF_REQ_GAIN, l8,
-				      BF_REG_MASTER_8 + 2 * out);
-		if (ret < 0)
-			return ret;
-		ret = bf_vendor_write(chip, BF_REQ_GAIN, r8,
-				      BF_REG_MASTER_8 + 2 * out + 1);
-		if (ret < 0)
-			return ret;
-		ret = bf_vendor_write(chip, BF_REQ_CROSSPOINT, bf_master_reg16(l),
-				      BF_REG_MASTER_16 + 2 * out);
-		if (ret < 0)
-			return ret;
-		ret = bf_vendor_write(chip, BF_REQ_CROSSPOINT, bf_master_reg16(r),
-				      BF_REG_MASTER_16 + 2 * out + 1);
-		if (ret < 0)
-			return ret;
-	}
-	return 0;
-}
-
 /* dB TLV for the output masters: 0.5 dB per step, step 0 = mute,
  * step 1 = -90 dB, 181 = 0 dB, and the top step 193 = +6 dB, above
  * unity as on the OUT wheel (BF_MASTER_STEP_*).  WirePlumber needs it
@@ -318,10 +257,13 @@ static int bf_master_get(struct snd_kcontrol *kctl,
 /* DIM takes 20 dB off the current level, as TotalMix does: with the
  * Phones master at -10 dB it writes the -30 dB pair (0xb7 / 0x0103),
  * at -21.8 dB the -41.8 dB pair.  It never mutes: a level within 20 dB
- * of the bottom goes to the bottom step.
+ * of the bottom goes to the bottom step.  Step 0 is the fader's own
+ * mute and stays muted.
  */
 static u16 bf_dim_step(u16 step, u16 cut)
 {
+	if (!step)
+		return 0;
 	return step > cut ? step - cut : 1;
 }
 
@@ -344,6 +286,52 @@ static u16 bf_out_reg16(bool muted, u16 dim, u16 step)
 	if (muted)
 		return 0;
 	return bf_master_reg16(dim ? bf_dim_step(step, dim) : step);
+}
+
+/* The four master registers of one output, in TotalMix's order: the
+ * 8-bit is the analog level, the 16-bit the digital one.
+ */
+static int bf_master_write(struct snd_usb_babyface *chip, int out,
+			   bool muted, u16 dim, u16 l, u16 r)
+{
+	int ret;
+
+	ret = bf_vendor_write(chip, BF_REQ_GAIN, bf_out_reg8(muted, dim, l),
+			      BF_REG_MASTER_8 + 2 * out);
+	if (ret < 0)
+		return ret;
+	ret = bf_vendor_write(chip, BF_REQ_GAIN, bf_out_reg8(muted, dim, r),
+			      BF_REG_MASTER_8 + 2 * out + 1);
+	if (ret < 0)
+		return ret;
+	ret = bf_vendor_write(chip, BF_REQ_CROSSPOINT,
+			      bf_out_reg16(muted, dim, l),
+			      BF_REG_MASTER_16 + 2 * out);
+	if (ret < 0)
+		return ret;
+	return bf_vendor_write(chip, BF_REQ_CROSSPOINT,
+			       bf_out_reg16(muted, dim, r),
+			       BF_REG_MASTER_16 + 2 * out + 1);
+}
+
+/* Replay the masters from the cache.  DIM is applied here already, so
+ * that the dimmed output never plays loud while the rest of a resume
+ * is written.
+ */
+int bf_apply_masters(struct snd_usb_babyface *chip)
+{
+	int out, ret;
+
+	for (out = 0; out < 6; out++) {
+		ret = bf_master_write(chip, out, chip->muted[out],
+				      out == chip->main_out && chip->dim ?
+				      chip->dim_steps : 0,
+				      chip->master[out][0],
+				      chip->master[out][1]);
+		if (ret < 0)
+			return ret;
+	}
+	return 0;
 }
 
 /* A master set by anything but the OUT wheel: the wheel starts again
@@ -388,27 +376,15 @@ static int bf_master_put(struct snd_kcontrol *kctl,
 	muted = chip->muted[out];
 	dim = (out == chip->main_out && chip->dim) ? chip->dim_steps : 0;
 
-	/* Both registers, as TotalMix writes them: the 8-bit is the analog
-	 * level, the 16-bit the digital one.
-	 */
-	ret = bf_vendor_write(chip, BF_REQ_GAIN, bf_out_reg8(muted, dim, l),
-			      BF_REG_MASTER_8 + 2 * out);
-	if (ret < 0)
+	ret = bf_master_write(chip, out, muted, dim, l, r);
+	if (ret < 0) {
+		/* Some registers may hold the new level: put the cached one
+		 * back, or writing it again would be taken as no change.
+		 */
+		bf_master_write(chip, out, muted, dim, chip->master[out][0],
+				chip->master[out][1]);
 		return ret;
-	ret = bf_vendor_write(chip, BF_REQ_GAIN, bf_out_reg8(muted, dim, r),
-			      BF_REG_MASTER_8 + 2 * out + 1);
-	if (ret < 0)
-		return ret;
-	ret = bf_vendor_write(chip, BF_REQ_CROSSPOINT,
-			      bf_out_reg16(muted, dim, l),
-			      BF_REG_MASTER_16 + 2 * out);
-	if (ret < 0)
-		return ret;
-	ret = bf_vendor_write(chip, BF_REQ_CROSSPOINT,
-			      bf_out_reg16(muted, dim, r),
-			      BF_REG_MASTER_16 + 2 * out + 1);
-	if (ret < 0)
-		return ret;
+	}
 
 	chip->master[out][0] = l;
 	chip->master[out][1] = r;
@@ -452,26 +428,13 @@ static int bf_mute_put(struct snd_kcontrol *kctl,
 	/* TotalMix keeps the pre-mute fader value host-side, so unmute
 	 * restores it; mute is the 8-bit mute code and a zero 16-bit.
 	 */
-	ret = bf_vendor_write(chip, BF_REQ_GAIN,
-			      bf_out_reg8(muted, dim, chip->master[out][0]),
-			      BF_REG_MASTER_8 + 2 * out);
-	if (ret < 0)
+	ret = bf_master_write(chip, out, muted, dim, chip->master[out][0],
+			      chip->master[out][1]);
+	if (ret < 0) {
+		bf_master_write(chip, out, !muted, dim, chip->master[out][0],
+				chip->master[out][1]);
 		return ret;
-	ret = bf_vendor_write(chip, BF_REQ_GAIN,
-			      bf_out_reg8(muted, dim, chip->master[out][1]),
-			      BF_REG_MASTER_8 + 2 * out + 1);
-	if (ret < 0)
-		return ret;
-	ret = bf_vendor_write(chip, BF_REQ_CROSSPOINT,
-			      bf_out_reg16(muted, dim, chip->master[out][0]),
-			      BF_REG_MASTER_16 + 2 * out);
-	if (ret < 0)
-		return ret;
-	ret = bf_vendor_write(chip, BF_REQ_CROSSPOINT,
-			      bf_out_reg16(muted, dim, chip->master[out][1]),
-			      BF_REG_MASTER_16 + 2 * out + 1);
-	if (ret < 0)
-		return ret;
+	}
 	chip->muted[out] = muted;
 	return 1;
 }
@@ -3881,13 +3844,23 @@ void babyface_panel_work(struct work_struct *work)
 			struct snd_usb_babyface, panel_work.work);
 	unsigned int ms;
 
-	if (chip->shutdown)
+	if (READ_ONCE(chip->shutdown))
 		return;
 	bf_panel_tick(chip);
 	chip->panel_poll_t = ktime_get();
-	/* Poll fast for a moment after an OUT wheel click. */
-	ms = time_before(jiffies, chip->panel_fast_until) ?
-	     BF_PANEL_FAST_POLL_MS : chip->panel_poll_ms;
+	if (chip->panel_restore &&
+	    time_after_eq(jiffies, chip->panel_start + 3 * HZ))
+		WRITE_ONCE(chip->panel_restore, false);
+	/* Poll fast for a moment after an OUT wheel click.  Once the window
+	 * is over, keep its end at "now": left alone it would fall 2^31
+	 * jiffies behind and test as in the future again on 32-bit.
+	 */
+	if (time_before(jiffies, chip->panel_fast_until)) {
+		ms = BF_PANEL_FAST_POLL_MS;
+	} else {
+		chip->panel_fast_until = jiffies;
+		ms = chip->panel_poll_ms;
+	}
 	schedule_delayed_work(&chip->panel_work, msecs_to_jiffies(ms));
 }
 
@@ -4031,7 +4004,7 @@ static int bf_panel_select_put(struct snd_kcontrol *kctl,
 	/* alsactl restores the values of its last store shortly after
 	 * every probe.
 	 */
-	bool restore = time_is_after_jiffies(chip->panel_start + 3 * HZ);
+	bool restore = READ_ONCE(chip->panel_restore);
 	s8 sel = v < 4 ? v : -1;
 
 	if (v > 4)
@@ -4276,7 +4249,7 @@ static void bf_sincos(s64 ang, s64 *sn, s64 *cs)
 static s64 bf_exp2(s64 u)
 {
 	s64 n = u >> 27;
-	s64 r = u - (n << 27);
+	s64 r = u & (BF_EQ_Q27 - 1);	/* u - n.2^27, no left shift of n < 0 */
 	s64 rl = (r * 0x58B90C0 + (1 << 26)) >> 27;	/* r.ln2 */
 	s64 e = BF_EQ_Q27;
 	s64 term = BF_EQ_Q27;
@@ -4296,7 +4269,13 @@ static s64 bf_exp2(s64 u)
  */
 static s32 bf_eq_cascade(s32 acc, s32 band_c4)
 {
-	return (s32)(((s64)acc * band_c4 + (1 << 26)) >> 27);
+	s64 v = ((s64)acc * band_c4 + (1 << 26)) >> 27;
+
+	/* Q27 in an s32 tops out near 16.0 (+24 dB): boosts on several
+	 * bands can go past it, so saturate rather than wrap to a negative
+	 * gain.
+	 */
+	return (s32)clamp_t(s64, v, 0, S32_MAX);
 }
 
 /* The 5 stored words (c0..c3 + shared c4) for one band.
@@ -4314,12 +4293,13 @@ void bf_eq_band_words(s32 *w, int type, s32 freq_hz, s32 q100,
 	s64 t;
 	int both = 0, cflip = 0;
 
-	if (type == 0 || gain_x10 == 0 || q100 <= 0) {
+	if (type == 0 || gain_x10 == 0 || q100 <= 0 || freq_hz <= 0) {
 		/* Inactive band (type Off, or no gain/Q yet): identity
 		 * words.  Also guards the alpha division below against
 		 * the default Q=0 the controls start with - a user
 		 * setting gain before Q used to hit a kernel
-		 * divide-by-zero oops.
+		 * divide-by-zero oops.  A frequency of 0 Hz, the default
+		 * before one is set, would put a double pole at DC.
 		 */
 		w[0] = 0;
 		w[1] = 0;
@@ -4332,6 +4312,13 @@ void bf_eq_band_words(s32 *w, int type, s32 freq_hz, s32 q100,
 		w[4] = BF_EQ_Q27;
 		return;
 	}
+
+	/* At 32 kHz the 20 kHz top of the range is past Nyquist: hold the
+	 * band 1% below it, where a pole on z = -1 or a folded frequency
+	 * cannot happen.  From 44.1 kHz up the whole range is below that.
+	 */
+	if (f > fs / 2 - fs / 100)
+		f = fs / 2 - fs / 100;
 
 	/* w0 = 2.pi.f/fs (Q27), reduced to [0, pi/2]. */
 	w0 = div_s64(f * BF_EQ_Q27, fs);
