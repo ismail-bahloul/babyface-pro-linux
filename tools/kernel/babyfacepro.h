@@ -358,19 +358,24 @@ struct bf_source {
 #define BF_SRC_STEREO			4
 #define BF_WIDTH_STEREO			100	/* width: +1.00, plain stereo */
 
-/* One analog-input strip of the DSP EQ (babyfacepro-ctl.c). */
+/* The DSP EQ (babyfacepro-ctl.c).  Every input and output channel can
+ * have one, but the unit only runs as many as it has slots for: a channel
+ * takes a slot when its EQ is switched on and gives it back when it is
+ * switched off.
+ */
+#define BF_EQ_INPUTS			12
+#define BF_EQ_CHANNELS			24	/* the inputs, then 12 outputs */
+#define BF_EQ_SLOTS			22	/* slots RME's driver clears */
+
 struct bf_eq_channel {
-	bool on;		/* EQ engaged (else identity blocks) */
-	s32 slope_db;		/* low-cut slope 6/12/18/24 (0 = off) */
+	bool on;		/* what the user asked for */
+	s8 slot;		/* the unit's slot that runs it, -1 = none */
+	s32 slope_db;		/* low-cut slope 6/12/18/24 */
 	s32 lc_hz;		/* low-cut freq, 0 = off */
-	u32 lc_raw;		/* cached 0x38 word */
-	u8 slope;		/* cached slope byte (2^n - 1) */
 	s32 band_type[3];	/* 0 off, 1 bell, 2 low shelf, 3 high shelf */
 	s32 band_freq[3];	/* Hz */
 	s32 band_q[3];		/* Q x 100 */
 	s32 band_gain[3];	/* dB x 10 */
-	s32 words[3][4];	/* cached c0..c3 */
-	s32 shared;		/* cached c4 (shared by the slots) */
 };
 
 /* The MIDI helpers of snd-usbmidi-lib (sound/usb/midi.h, not installed
@@ -572,9 +577,9 @@ struct snd_usb_babyface {
 	struct snd_kcontrol *cue_kctl;	/* Main Out can end a CUE */
 	u32 dim_press_count;		/* front-panel DIM presses, wraps */
 
-	/* DSP EQ (babyfacepro-ctl.c) - 4 analog-input strips, params kept in state */
-	struct bf_eq_channel eq[4];
-	bool eq_stale;			/* the last EQ upload failed: retry */
+	/* DSP EQ (babyfacepro-ctl.c), params kept in state */
+	struct bf_eq_channel eq[BF_EQ_CHANNELS];
+	bool eq_stale;			/* an EQ upload failed: send them all again */
 };
 
 struct bf_rate {

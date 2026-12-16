@@ -67,7 +67,7 @@ numerator/denominator normalized by the *other* scale.
 64-byte bulk OUT block on ep 0x0A (interface 1):
 
 ```
-0x00: [ch 0/1] [0x00 for band EQ] [ch 0/1] [0x80 EQ active]
+0x00: [slot] [low-cut slope, 0x00 = off] [channel] [0x80 slot in use, 0x00 free]
 0x04: slot 1 (Low)  c0 c1 c2 c3   (4 × i32)
 0x14: slot 2 (Mid)  c0 c1 c2 c3
 0x24: slot 3 (High) c0 c1 c2 c3

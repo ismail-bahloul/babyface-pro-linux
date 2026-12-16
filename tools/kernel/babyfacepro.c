@@ -1274,7 +1274,6 @@ static int babyface_pcm_hw_params(struct snd_pcm_substream *subs,
 	 */
 	if (new_rate || chip->eq_stale) {
 		ret = bf_eq_reupload(chip);
-		chip->eq_stale = ret < 0;
 		if (ret < 0)
 			dev_warn(&chip->dev->dev,
 				 "EQ upload at %u Hz failed: %d\n",
@@ -1965,9 +1964,9 @@ static int babyface_probe(struct usb_interface *intf,
 		dev_err(&intf->dev, "EQ control creation failed: %d\n", err);
 		goto error;
 	}
-	/* bf_cold_init() does not clear the DSP EQ, so a reload would leave
-	 * the previous filters running while the controls read Off.  Send
-	 * the four strips as they now are (off), as a rate change does.
+	/* bf_cold_init() does not clear the DSP EQ, so a reload, or a boot
+	 * from another system, would leave the previous filters running while
+	 * the controls read Off.  Empty every slot, as RME's driver does.
 	 */
 	scoped_guard(mutex, &chip->mutex)
 		err = bf_eq_reupload(chip);

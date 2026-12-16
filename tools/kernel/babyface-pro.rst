@@ -177,6 +177,23 @@ them and leaves the pairs unknown, because SELECT may have been pressed
 since the last store.  The "Front Panel Selection" controls let
 software correct the selection (see below).
 
+DSP EQ: more channels than slots
+================================
+
+Every input and output channel has a three-band EQ with a low cut, but
+the unit runs them in a limited number of slots: 21 up to 48 kHz, 10 up
+to 96 kHz and 5 above.  Each coefficient block names its slot and its
+channel separately, and the host does the bookkeeping.  The driver gives
+a channel the first free slot when its "EQ Enable" is switched on and
+takes it back when it is switched off; a stereo pair takes two, or none.
+Switching on more than there is room for fails with ``-ENOSPC``.
+
+A rate change releases every channel and hands the slots out again in
+channel order.  The release has to name each channel: the unit remembers
+the slot a channel runs in, and would go on running whatever filter that
+slot gets next.  The EQs that no longer fit keep their control on and are sent
+when a slot frees up or the rate goes back down.
+
 Front-panel emulation: the driver plays TotalMix's role
 ==========================================================
 

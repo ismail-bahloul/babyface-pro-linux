@@ -1574,6 +1574,50 @@ the individual pole frequency; the exact freq→0x38 constant is still
 open (the cap_eq6 12 dB/oct freqs give 0x38180 ≈ 100 Hz and 0x1168FE ≈
 500 Hz — ratio 4.97, close to the 20-500 Hz range bounds).
 
+### EQ slots and channels — DECODED (TotalMix FX 2.10, 2026-12-16)
+
+Every channel's EQ switched on in turn and left on, unit passed through
+to a Windows VM, usbmon on the host. The four header bytes are:
+
+| Byte | Meaning |
+|---|---|
+| 0 | slot of the DSP, 0x00-0x15: not a channel, not left/right |
+| 1 | low-cut slope (below) |
+| 2 | channel: inputs 0x00-0x0B (AN1, AN2, IN3, IN4, AS1/2, ADAT3-8), outputs 0x10-0x1B (AN1/2, PH3/4, AS1/2, ADAT3-8) |
+| 3 | 0x80 slot in use, 0x00 slot free |
+
+- TotalMix start: 22 neutral blocks, slots 0x00-0x15, channel 0, byte 3 = 0.
+- EQ or low cut on: the first free slot, one per mono channel and two per
+  stereo pair; a neutral block with byte 3 = 0x80, then the coefficients.
+- Both off: a neutral block with byte 3 = 0. The slot is used again by the
+  next EQ.
+- Room: one mono EQ shows as 5 / 10 / 20 % of the DSP at 48 / 96 / 192 kHz,
+  and 12 and 20 of them as 57 and 95 % at 48 kHz: 21, 10 and 5 slots. With
+  20 in use a stereo pair is refused and nothing is sent.
+- Rate change: every channel is released, then the slots are given again in
+  channel order. What does not fit is left out and comes back with the rate.
+- The release goes by channel: at a rate change TotalMix sends one block per
+  channel in use, with that channel's byte 2 and always slot 0.
+
+Measured on a Babyface Pro FS with the kernel driver (2026-12-16; outputs
+through the loopback, AN1-4 on their own noise):
+
+- The unit remembers which slot a channel runs in, and only a block that
+  names the channel releases it. Emptying the 22 slots with channel 0 is not
+  enough: at 96 kHz, AS1/2 out, left out, ran the filter of the input that
+  got its slot, and AN2, left on slot 1 by driver 0.2.10, went silent while
+  ADAT7/8 in had that slot and kept its -12 dB afterwards.
+- 21 EQs at 48 kHz run together. The responses of the outputs are within
+  0.04 dB of the formulas below at 48, 96 and 192 kHz.
+- The low cut is `((1 - k)(1 - z^-1) / (1 - (1 - k) z^-1))^n`, with k the word
+  at 0x38 / 2^27 and n = 1 to 4 for 6 to 24 dB/oct: within 0.21 dB from 24 Hz
+  up, -2.9 to -3.2 dB at 104 Hz for a 100 Hz setting at the three rates.
+- The EQ of an input does not show in the loopback, so the AS1/2 and ADAT
+  input EQs were only checked for what they do to the other channels.
+
+The captures below had one EQ on at a time, on AN1/2 linked, which is why
+they read bytes 0 and 2 as left/right.
+
 ### EQ coefficients — structure DECODED (cap_eq3.pcap, 2026-08-23)
 
 EQ enabled with real parameter changes (user actions: enable, Low
@@ -1768,6 +1812,11 @@ constant (cap_eq7 measured factors, exact to ±1 LSB: 6 dB/oct ×1.5267,
 measured ones). 0x38 = 0x04000000 + byte1 = 0x00 = low cut OFF.
 Header byte1 = 2^n − 1 (n = poles): 0x01 = 6, 0x03 = 12, 0x07 = 18,
 0x0F = 24 dB/oct.
+
+**The word depends on the rate (2026-12-16)**: 20 Hz at 12 dB/oct is
+0x00038188 at 48 kHz, 0x0001C122 at 96 kHz and 0x0000E0AA at 192 kHz. The
+fit above is `2^27 · w/(1+w)` with `w = 2π·f_pole/fs` (K × 1.5267 is
+2^27 · 2π/48000 and 11656/1.5267 is 48000/2π), so f scales with 48000/fs.
 
 ### EQ labeled shelf sweep — cap_eq8d.pcap (2026-08-23)
 
