@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Added
+- EQ on every channel: the AS1/2 and ADAT inputs and all the outputs have
+  the controls AN1 to AN4 had ("AS1/2 EQ Enable", "PH3/4 Output EQ
+  Enable"...), with a left and a right value. The unit runs a limited
+  number of mono EQs: 21 up to 48 kHz, 10 up to 96 kHz and 5 above.
+  Switching on one more fails with "no space left on device", and the EQs
+  that a higher rate leaves out come back when there is room again.
+
+### Fixed
+- An EQ that TotalMix FX left on, on a channel the driver did not know,
+  no longer stays on under Linux: the driver empties all the unit's EQ
+  slots at load, as TotalMix FX does.
+
 ## 0.2.10 (2026-12-10)
 
 ### Fixed

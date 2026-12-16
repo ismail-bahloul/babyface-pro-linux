@@ -1574,6 +1574,32 @@ the individual pole frequency; the exact freq→0x38 constant is still
 open (the cap_eq6 12 dB/oct freqs give 0x38180 ≈ 100 Hz and 0x1168FE ≈
 500 Hz — ratio 4.97, close to the 20-500 Hz range bounds).
 
+### EQ slots and channels — DECODED (TotalMix FX 2.10, 2026-12-16)
+
+Every channel's EQ switched on in turn and left on, unit passed through
+to a Windows VM, usbmon on the host. The four header bytes are:
+
+| Byte | Meaning |
+|---|---|
+| 0 | slot of the DSP, 0x00-0x15: not a channel, not left/right |
+| 1 | low-cut slope (below) |
+| 2 | channel: inputs 0x00-0x0B (AN1, AN2, IN3, IN4, AS1/2, ADAT3-8), outputs 0x10-0x1B (AN1/2, PH3/4, AS1/2, ADAT3-8) |
+| 3 | 0x80 slot in use, 0x00 slot free |
+
+- TotalMix start: 22 neutral blocks, slots 0x00-0x15, channel 0, byte 3 = 0.
+- EQ or low cut on: the first free slot, one per mono channel and two per
+  stereo pair; a neutral block with byte 3 = 0x80, then the coefficients.
+- Both off: a neutral block with byte 3 = 0. The slot is used again by the
+  next EQ.
+- Room: one mono EQ shows as 5 / 10 / 20 % of the DSP at 48 / 96 / 192 kHz,
+  and 12 and 20 of them as 57 and 95 % at 48 kHz: 21, 10 and 5 slots. With
+  20 in use a stereo pair is refused and nothing is sent.
+- Rate change: every channel is released, then the slots are given again in
+  channel order. What does not fit is left out and comes back with the rate.
+
+The captures below had one EQ on at a time, on AN1/2 linked, which is why
+they read bytes 0 and 2 as left/right.
+
 ### EQ coefficients — structure DECODED (cap_eq3.pcap, 2026-08-23)
 
 EQ enabled with real parameter changes (user actions: enable, Low

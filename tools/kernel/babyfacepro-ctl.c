@@ -11,6 +11,7 @@
  * and babyfacepro.c for the core driver (protocol, PCM streaming,
  * state persistence, card lifecycle).
  */
+#include <linux/bitops.h>
 #include <linux/log2.h>
 #include <linux/math64.h>
 #include <linux/module.h>
@@ -4504,20 +4505,69 @@ static u32 bf_eq_lc_freq_raw(s32 freq_hz, s32 slope_db)
 	return (u32)word;
 }
 
-static void bf_eq_build_block(u8 *b, int ch, u8 slope,
+/* The EQ strips: one control set each, two values for a stereo pair, as
+ * the other controls of these channels.  first indexes chip->eq[].
+ */
+static const struct {
+	const char *name;
+	u8 first;
+	u8 channels;
+} bf_eq_strips[14] = {
+	{ "AN1",             0, 1 },
+	{ "AN2",             1, 1 },
+	{ "AN3",             2, 1 },
+	{ "AN4",             3, 1 },
+	{ "AS1/2",           4, 2 },
+	{ "ADAT3/4",         6, 2 },
+	{ "ADAT5/6",         8, 2 },
+	{ "ADAT7/8",        10, 2 },
+	{ "AN1/2 Output",   12, 2 },
+	{ "PH3/4 Output",   14, 2 },
+	{ "AS1/2 Output",   16, 2 },
+	{ "ADAT3/4 Output", 18, 2 },
+	{ "ADAT5/6 Output", 20, 2 },
+	{ "ADAT7/8 Output", 22, 2 },
+};
+
+/* The channel byte of a block: 0x00-0x0b for the inputs and 0x10-0x1b for
+ * the outputs, both in the AN, PH/IN, AS, ADAT order (usbmon of TotalMix
+ * FX, one channel at a time).
+ */
+static u8 bf_eq_channel_byte(int ch)
+{
+	return ch < BF_EQ_INPUTS ? ch : 0x10 + ch - BF_EQ_INPUTS;
+}
+
+/* How many EQs the unit runs at a rate.  TotalMix FX shows one mono EQ as
+ * 5 %, 10 % and 20 % of the DSP at 48, 96 and 192 kHz (12 as 57 %, 20 as
+ * 95 % at 48 kHz) and refuses the one that does not fit.
+ */
+static int bf_eq_slot_limit(unsigned int rate)
+{
+	if (rate > 96000)
+		return 5;
+	if (rate > 48000)
+		return 10;
+	return 21;
+}
+
+/* Byte 0 is the slot and byte 2 the channel it runs for; byte 3 is 0x80
+ * for a slot in use and 0 for a free one.
+ */
+static void bf_eq_build_block(u8 *b, int slot, u8 channel, bool used, u8 slope,
 			      const s32 bands[3][4], s32 shared, u32 lc)
 {
-	int slot, k;
+	int band, k;
 
 	memset(b, 0, BF_EQ_BLOCK_LEN);
-	b[0] = ch;
+	b[0] = slot;
 	b[1] = slope;
-	b[2] = ch;
-	b[3] = 0x80;	/* EQ engine active */
-	for (slot = 0; slot < 3; slot++) {
+	b[2] = channel;
+	b[3] = used ? 0x80 : 0;
+	for (band = 0; band < 3; band++) {
 		for (k = 0; k < 4; k++) {
-			put_unaligned_le32((u32)bands[slot][k],
-					   b + 0x04 + slot * 0x10 + 4 * k);
+			put_unaligned_le32((u32)bands[band][k],
+					   b + 0x04 + band * 0x10 + 4 * k);
 		}
 	}
 	put_unaligned_le32((u32)shared, b + 0x34);
@@ -4544,79 +4594,205 @@ static int bf_eq_upload(struct snd_usb_babyface *chip, const u8 *block)
 	return ret;
 }
 
-/* Write the block for one strip.  Byte 2 is the channel the EQ acts on,
- * 0-3 for AN1-AN4, as RME's driver writes it, and byte 0 the unit EQ that
- * holds it; strip n uses EQ n.  This used to write two blocks, channels
- * 2n and 2n+1: measured on a Pro FS (a +12 dB bell on each strip, read on
- * the inputs' noise), AN1's EQ acted on AN1 and AN2, AN2's on IN3 and IN4,
- * and AN3's and AN4's on none of the four inputs.
- */
-static int bf_eq_write_strip(struct snd_usb_babyface *chip, int strip)
+/* A block that filters nothing: what takes a slot and what frees it. */
+static int bf_eq_send_neutral(struct snd_usb_babyface *chip, int slot,
+			      u8 channel, bool used)
 {
-	struct bf_eq_channel *e = &chip->eq[strip];
+	static const s32 identity[3][4];
 	u8 b[BF_EQ_BLOCK_LEN];
-	s32 identity[3][4] = { { 0 }, { 0 }, { 0 } };
-	s32 shared = e->on ? e->shared : BF_EQ_Q27;
-	u32 lc = e->on ? e->lc_raw : BF_EQ_LC_OFF;
-	/* The header slope byte (b[1]) is only valid while the low cut is
-	 * engaged: a stale slope with 0x38 = off made the device apply a
-	 * garbage-frequency cut (ear-verified: "low cut off" left only
-	 * highs).  cap_eq7: byte1 = 0x00 + 0x38 = 0x04000000 when off.
-	 */
-	u8 slope = (e->on && e->lc_hz > 0) ? e->slope : 0;
 
-	bf_eq_build_block(b, strip, slope, e->on ? e->words : identity,
-			  shared, lc);
+	bf_eq_build_block(b, slot, channel, used, 0, identity, BF_EQ_Q27,
+			  BF_EQ_LC_OFF);
 	return bf_eq_upload(chip, b);
 }
 
-/* Recompute one strip's words + low cut from its params, re-upload.
- * Lock-free by convention: every caller must already hold chip->mutex
- * (bf_eq_put() and bf_eq_reupload() do) - asserting it here catches a
- * future caller that forgets, instead of a silent self-deadlock.
+/* Send one channel's EQ, from its params and the rate, to the slot that
+ * runs it.  Without a slot there is nothing to write: the params are used
+ * when it gets one.
  */
-static int bf_eq_update_strip(struct snd_usb_babyface *chip, int strip)
+static int bf_eq_send(struct snd_usb_babyface *chip, int ch)
 {
-	struct bf_eq_channel *e = &chip->eq[strip];
+	struct bf_eq_channel *e = &chip->eq[ch];
 	s32 fs = chip->rate ? chip->rate : 48000;
+	s32 bands[3][4];
 	s32 shared = BF_EQ_Q27;
+	u8 b[BF_EQ_BLOCK_LEN];
 	int band, i;
 
-	lockdep_assert_held(&chip->mutex);
-
+	if (e->slot < 0)
+		return 0;
 	for (band = 0; band < 3; band++) {
 		s32 w[5];
 
 		bf_eq_band_words(w, e->band_type[band], e->band_freq[band],
 				 e->band_q[band], e->band_gain[band], fs);
 		for (i = 0; i < 4; i++)
-			e->words[band][i] = w[i];
+			bands[band][i] = w[i];
 		shared = bf_eq_cascade(shared, w[4]);
 	}
-	e->shared = shared;
-	e->lc_raw = bf_eq_lc_freq_raw(e->lc_hz, e->slope_db);
-	e->slope = bf_eq_lc_slope_byte(e->slope_db);
-	return bf_eq_write_strip(chip, strip);
+	/* The slope byte is only valid while the low cut is engaged: a stale
+	 * slope with 0x38 = off made the device apply a garbage-frequency cut
+	 * (ear-verified: "low cut off" left only highs).
+	 */
+	bf_eq_build_block(b, e->slot, bf_eq_channel_byte(ch), true,
+			  e->lc_hz > 0 ? bf_eq_lc_slope_byte(e->slope_db) : 0,
+			  bands, shared,
+			  bf_eq_lc_freq_raw(e->lc_hz, e->slope_db));
+	return bf_eq_upload(chip, b);
 }
 
-/* Recompute + re-upload all four strips (rate change). Caller must
- * hold chip->mutex - bf_eq_update_strip()/bf_eq_write_strip() are
- * lock-free by convention (see bf_eq_put()) and the only caller,
- * babyface_pcm_hw_params(), already holds the lock across the rate
- * change; locking here too self-deadlocked it (hung-task: "blocked
- * on a mutex likely owned by" itself, hit via regress.sh's rate
- * sweep).
- */
-int bf_eq_reupload(struct snd_usb_babyface *chip)
+/* The slots in use, as a bit mask. */
+static u32 bf_eq_slots_used(struct snd_usb_babyface *chip)
 {
-	int strip, err;
+	u32 used = 0;
+	int ch;
 
-	for (strip = 0; strip < 4; strip++) {
-		err = bf_eq_update_strip(chip, strip);
+	for (ch = 0; ch < BF_EQ_CHANNELS; ch++) {
+		if (chip->eq[ch].slot >= 0)
+			used |= BIT(chip->eq[ch].slot);
+	}
+	return used;
+}
+
+static int bf_eq_slots_free(struct snd_usb_babyface *chip)
+{
+	return bf_eq_slot_limit(chip->rate) - hweight32(bf_eq_slots_used(chip));
+}
+
+/* Give the channels of a strip that are on the slots they miss: both or
+ * none, so a pair never runs an EQ on one side only.  Returns how many
+ * stay without, or a negative error.
+ */
+static int bf_eq_attach(struct snd_usb_babyface *chip, int strip)
+{
+	int first = bf_eq_strips[strip].first;
+	int end = first + bf_eq_strips[strip].channels;
+	int ch, err, need = 0;
+
+	for (ch = first; ch < end; ch++)
+		need += chip->eq[ch].on && chip->eq[ch].slot < 0;
+	if (need > bf_eq_slots_free(chip))
+		return need;
+
+	for (ch = first; ch < end; ch++) {
+		struct bf_eq_channel *e = &chip->eq[ch];
+
+		if (!e->on || e->slot >= 0)
+			continue;
+		e->slot = ffz(bf_eq_slots_used(chip));
+		/* RME's driver takes the slot with a neutral block first. */
+		err = bf_eq_send_neutral(chip, e->slot, bf_eq_channel_byte(ch),
+					 true);
+		if (err >= 0)
+			err = bf_eq_send(chip, ch);
 		if (err < 0)
 			return err;
 	}
 	return 0;
+}
+
+/* The same for every strip, in channel order.  A strip that does not fit
+ * is passed over and the next ones are still tried.
+ */
+static int bf_eq_attach_all(struct snd_usb_babyface *chip)
+{
+	int strip, ret, left = 0;
+
+	for (strip = 0; strip < ARRAY_SIZE(bf_eq_strips); strip++) {
+		ret = bf_eq_attach(chip, strip);
+		if (ret < 0)
+			return ret;
+		left += ret;
+	}
+	return left;
+}
+
+/* Empty every slot of the unit and send the EQs again: at probe and
+ * resume, when the unit may hold anything, and at a rate change, where the
+ * coefficients and the number of slots both depend on the rate.  An EQ that
+ * no longer fits stays on in its control and gets a slot when there is room
+ * again.  A failure leaves eq_stale set, which retries at the next
+ * hw_params.
+ *
+ * The caller holds chip->mutex, as for every function above that writes.
+ */
+int bf_eq_reupload(struct snd_usb_babyface *chip)
+{
+	int i, ret;
+
+	lockdep_assert_held(&chip->mutex);
+
+	chip->eq_stale = true;
+	for (i = 0; i < BF_EQ_CHANNELS; i++)
+		chip->eq[i].slot = -1;
+	for (i = 0; i < BF_EQ_SLOTS; i++) {
+		ret = bf_eq_send_neutral(chip, i, 0, false);
+		if (ret < 0)
+			return ret;
+	}
+	ret = bf_eq_attach_all(chip);
+	if (ret < 0)
+		return ret;
+	chip->eq_stale = false;
+	if (ret > 0)
+		dev_info(&chip->dev->dev,
+			 "%d EQ channel(s) left out: the unit runs %d at %u Hz\n",
+			 ret, bf_eq_slot_limit(chip->rate), chip->rate);
+	return 0;
+}
+
+/* Switch the channels of a strip on or off.  Switching on more than the
+ * unit has room for is refused as a whole, as TotalMix FX does.
+ */
+static int bf_eq_set_enable(struct snd_usb_babyface *chip, int strip,
+			    const s32 *on)
+{
+	struct bf_eq_channel *e = &chip->eq[bf_eq_strips[strip].first];
+	int n = bf_eq_strips[strip].channels;
+	int free = bf_eq_slots_free(chip);
+	bool old[2], changed = false, added = false;
+	int i, err = 0, need = 0;
+
+	for (i = 0; i < n; i++) {
+		old[i] = e[i].on;
+		changed |= on[i] != old[i];
+		added |= on[i] && !old[i];
+		need += on[i] && e[i].slot < 0;
+		free += !on[i] && e[i].slot >= 0;
+	}
+	if (!changed)
+		return 0;
+	if (added && need > free)
+		return -ENOSPC;
+
+	for (i = 0; i < n; i++) {
+		e[i].on = on[i];
+		if (on[i] || e[i].slot < 0)
+			continue;
+		err = bf_eq_send_neutral(chip, e[i].slot,
+					 bf_eq_channel_byte(bf_eq_strips[strip].first + i),
+					 false);
+		if (err < 0)
+			goto error;
+		e[i].slot = -1;
+	}
+	err = bf_eq_attach(chip, strip);
+	if (err < 0)
+		goto error;
+	/* A freed slot goes to an EQ that a rate change left out. */
+	if (bf_eq_attach_all(chip) < 0)
+		chip->eq_stale = true;
+	return 1;
+
+error:
+	/* What the unit holds is unknown until eq_stale empties it. */
+	for (i = 0; i < n; i++) {
+		e[i].on = old[i];
+		if (!old[i])
+			e[i].slot = -1;
+	}
+	chip->eq_stale = true;
+	return err;
 }
 
 #define EQ_STRIP(pv)	((pv) >> 8)
@@ -4631,28 +4807,70 @@ static const char *const bf_eq_slope_texts[] = {
 	"6 dB/oct", "12 dB/oct", "18 dB/oct", "24 dB/oct", NULL
 };
 
+/* Type 1-3 and slope 14 are enumerated. */
+static bool bf_eq_param_is_enum(int param)
+{
+	return (param >= 1 && param <= 3) || param == 14;
+}
+
+/* The range of a param, as its control shows it. */
+static void bf_eq_param_range(int param, int *min, int *max)
+{
+	*min = 0;
+	if (param == 0) {
+		*max = 1;
+	} else if (bf_eq_param_is_enum(param)) {
+		*max = 3;
+	} else if (param >= 7 && param <= 9) {
+		*min = 5;
+		*max = 1000;
+	} else if (param >= 10 && param <= 12) {
+		*min = -240;
+		*max = 240;
+	} else {
+		*max = 20000;
+	}
+}
+
+/* Where a param other than 0 is kept. */
+static s32 *bf_eq_param_ptr(struct bf_eq_channel *e, int param)
+{
+	int band = (param - 1) % 3;
+
+	switch (param) {
+	case 1 ... 3:
+		return &e->band_type[band];
+	case 4 ... 6:
+		return &e->band_freq[band];
+	case 7 ... 9:
+		return &e->band_q[band];
+	case 10 ... 12:
+		return &e->band_gain[band];
+	case 13:
+		return &e->lc_hz;
+	default:
+		return &e->slope_db;
+	}
+}
+
 static int bf_eq_info(struct snd_kcontrol *kctl,
 		      struct snd_ctl_elem_info *uinfo)
 {
 	int param = EQ_PARAM(kctl->private_value);
+	int channels = bf_eq_strips[EQ_STRIP(kctl->private_value)].channels;
+	int min, max;
 
-	if (param == 0)
-		return snd_ctl_boolean_mono_info(kctl, uinfo);
-	if (param == 1 || param == 2 || param == 3)
-		return snd_ctl_enum_info(uinfo, 1, 4, bf_eq_type_texts);
-	if (param == 14)
-		return snd_ctl_enum_info(uinfo, 1, 4, bf_eq_slope_texts);
+	if (bf_eq_param_is_enum(param))
+		return snd_ctl_enum_info(uinfo, channels, 4,
+					 param == 14 ? bf_eq_slope_texts :
+						       bf_eq_type_texts);
 
-	uinfo->type = SNDRV_CTL_ELEM_TYPE_INTEGER;
-	uinfo->count = 1;
-	uinfo->value.integer.min = (param == 10 || param == 11 ||
-				    param == 12) ? -240 :
-				   (param == 7 || param == 8 ||
-				    param == 9) ? 5 : 0;
-	uinfo->value.integer.max = (param == 7 || param == 8 ||
-				    param == 9) ? 1000 :
-				   (param == 10 || param == 11 ||
-				    param == 12) ? 240 : 20000;
+	bf_eq_param_range(param, &min, &max);
+	uinfo->type = param == 0 ? SNDRV_CTL_ELEM_TYPE_BOOLEAN :
+				   SNDRV_CTL_ELEM_TYPE_INTEGER;
+	uinfo->count = channels;
+	uinfo->value.integer.min = min;
+	uinfo->value.integer.max = max;
 	uinfo->value.integer.step = 1;
 	return 0;
 }
@@ -4661,68 +4879,22 @@ static int bf_eq_get(struct snd_kcontrol *kctl,
 		     struct snd_ctl_elem_value *ucontrol)
 {
 	struct snd_usb_babyface *chip = snd_kcontrol_chip(kctl);
-	struct bf_eq_channel *e = &chip->eq[EQ_STRIP(kctl->private_value)];
+	int strip = EQ_STRIP(kctl->private_value);
 	int param = EQ_PARAM(kctl->private_value);
-	int band = (param - 1) % 3;
-	s32 *v = NULL;
+	struct bf_eq_channel *e = &chip->eq[bf_eq_strips[strip].first];
+	int i;
 
 	guard(mutex)(&chip->mutex);
-	switch (param) {
-	case 0:
-		break;
+	for (i = 0; i < bf_eq_strips[strip].channels; i++) {
+		s32 v = param ? *bf_eq_param_ptr(&e[i], param) : e[i].on;
 
-	case 1:
-	case 2:
-	case 3:
-		v = &e->band_type[band];
-		break;
-
-	case 4:
-	case 5:
-	case 6:
-		v = &e->band_freq[band];
-		break;
-
-	case 7:
-	case 8:
-	case 9:
-		v = &e->band_q[band];
-		break;
-
-	case 10:
-	case 11:
-	case 12:
-		v = &e->band_gain[band];
-		break;
-
-	case 13:
-		v = &e->lc_hz;
-		break;
-
-	case 14:
-		v = &e->slope_db;
-		break;
-	}
-	if (param == 0) {
-		ucontrol->value.integer.value[0] = e->on;
-	} else if (param == 14) {
-		/* Inverse of put's index->dB map: slope_db stores the raw
-		 * 6/12/18/24 dB/oct value, but an ENUMERATED control's .get
-		 * must return the enum item index (0-3), same as .put
-		 * receives - returning the raw dB value here (the bug this
-		 * replaces) fed back an out-of-range index to every ALSA
-		 * consumer (confirmed via amixer: writing index 1 read back
-		 * as value 12, not 1).
-		 */
-		s32 slope = v ? *v : 6;
-
-		ucontrol->value.enumerated.item[0] =
-			slope >= 24 ? 3 : slope >= 18 ? 2 : slope >= 12 ? 1 : 0;
-	} else if (param == 1 || param == 2 || param == 3) {
-		/* ENUMERATED band type: use the enumerated union member. */
-		ucontrol->value.enumerated.item[0] = v ? *v : 0;
-	} else {
-		ucontrol->value.integer.value[0] = v ? *v : 0;
+		/* The slope is kept in dB/oct: 6/12/18/24 are items 0-3. */
+		if (param == 14)
+			v = v / 6 - 1;
+		if (bf_eq_param_is_enum(param))
+			ucontrol->value.enumerated.item[i] = v;
+		else
+			ucontrol->value.integer.value[i] = v;
 	}
 	return 0;
 }
@@ -4733,148 +4905,75 @@ static int bf_eq_put(struct snd_kcontrol *kctl,
 	struct snd_usb_babyface *chip = snd_kcontrol_chip(kctl);
 	int strip = EQ_STRIP(kctl->private_value);
 	int param = EQ_PARAM(kctl->private_value);
-	struct bf_eq_channel *e = &chip->eq[strip];
-	int band = (param - 1) % 3;
-	long nv;
-	s32 *v = NULL;
-	s32 old;
-	int ret = 0;
+	int first = bf_eq_strips[strip].first;
+	int n = bf_eq_strips[strip].channels;
+	int i, min, max, err = 0;
+	bool changed = false;
+	s32 new[2], old[2];
 
-	/* Read from the union member matching the control type: ENUMERATED
-	 * params (band type 1-3, slope 14) use .enumerated.item, everything
-	 * else (BOOL 0, INTEGER) uses .integer.value.
+	/* Checked here as well: the ALSA core only does it with
+	 * CONFIG_SND_CTL_INPUT_VALIDATION, and an out-of-range value would
+	 * reach the Q27 coefficient math (bf_eq_band_words/bf_exp2) and
+	 * shift by >= width (undefined behaviour).
 	 */
-	if (param == 1 || param == 2 || param == 3 || param == 14)
-		nv = min_t(unsigned int, ucontrol->value.enumerated.item[0],
-			   INT_MAX);
-	else
-		nv = ucontrol->value.integer.value[0];
+	bf_eq_param_range(param, &min, &max);
+	for (i = 0; i < n; i++) {
+		long v = bf_eq_param_is_enum(param) ?
+			 min_t(unsigned int, ucontrol->value.enumerated.item[i],
+			       INT_MAX) :
+			 ucontrol->value.integer.value[i];
 
-	/* Validate against the bounds bf_eq_info() declares.  The ALSA core
-	 * only checks these when CONFIG_SND_CTL_INPUT_VALIDATION is set, so
-	 * an out-of-range value here could otherwise reach the Q27
-	 * coefficient math (bf_eq_band_words/bf_exp2) and shift by >= width
-	 * (undefined behaviour).
-	 */
-	switch (param) {
-	case 0:
-		if (nv < 0 || nv > 1)
+		if (v < min || v > max)
 			return -EINVAL;
-		break;
-	case 1:
-	case 2:
-	case 3:
-	case 14:
-		if (nv < 0 || nv > 3)
-			return -EINVAL;
-		break;
-	case 4:
-	case 5:
-	case 6:
-	case 13:
-		if (nv < 0 || nv > 20000)
-			return -EINVAL;
-		break;
-	case 7:
-	case 8:
-	case 9:
-		if (nv < 5 || nv > 1000)
-			return -EINVAL;
-		break;
-	case 10:
-	case 11:
-	case 12:
-		if (nv < -240 || nv > 240)
-			return -EINVAL;
-		break;
+		new[i] = param == 14 ? (v + 1) * 6 : v;
 	}
-
-	switch (param) {
-	case 0:
-		v = NULL;
-		break;
-
-	case 1:
-	case 2:
-	case 3:
-		v = &e->band_type[band];
-		break;
-
-	case 4:
-	case 5:
-	case 6:
-		v = &e->band_freq[band];
-		break;
-
-	case 7:
-	case 8:
-	case 9:
-		v = &e->band_q[band];
-		break;
-
-	case 10:
-	case 11:
-	case 12:
-		v = &e->band_gain[band];
-		break;
-
-	case 13:
-		v = &e->lc_hz;
-		break;
-
-	case 14:
-		v = &e->slope_db;
-		break;
-	}
-	if (param == 14)	/* slope enum items are 6/12/18/24 */
-		nv = nv == 0 ? 6 : nv == 1 ? 12 : nv == 2 ? 18 : 24;
 
 	guard(mutex)(&chip->mutex);
 	if (chip->shutdown)
 		return -ENODEV;
-	if (param == 0) {
-		if (e->on != !!nv) {
-			e->on = !!nv;
-			ret = bf_eq_update_strip(chip, strip);
-			if (ret < 0) {
-				e->on = !nv;
-				return ret;
-			}
-			ret = 1;
-		}
-	} else if (v && *v != nv) {
-		old = *v;
-		*v = nv;
-		ret = bf_eq_update_strip(chip, strip);
-		if (ret < 0) {
-			*v = old;
-			return ret;
-		}
-		ret = 1;
+	if (param == 0)
+		return bf_eq_set_enable(chip, strip, new);
+
+	for (i = 0; i < n; i++) {
+		s32 *v = bf_eq_param_ptr(&chip->eq[first + i], param);
+
+		old[i] = *v;
+		*v = new[i];
+		if (new[i] == old[i])
+			continue;
+		changed = true;
+		if (err >= 0)
+			err = bf_eq_send(chip, first + i);
 	}
-	return ret;
+	if (err < 0) {
+		for (i = 0; i < n; i++)
+			*bf_eq_param_ptr(&chip->eq[first + i], param) = old[i];
+		chip->eq_stale = true;
+		return err;
+	}
+	return changed;
 }
 
 /* The Q controls declare 5..1000 (Q x 100) and bf_eq_put() rejects
  * anything below 5, so a zeroed band_q would read back out of range -
  * alsactl then fails to restore it (EINVAL) - and could reach the
- * coefficient math.  Seed the neutral Q 1.0 on every strip at probe,
+ * coefficient math.  Seed the neutral Q 1.0 on every channel at probe,
  * before any saved state is applied so a restore still overrides it.
  */
 void bf_eq_defaults(struct snd_usb_babyface *chip)
 {
-	int strip, band;
+	int ch, band;
 
-	for (strip = 0; strip < 4; strip++) {
-		chip->eq[strip].slope_db = 6;
+	for (ch = 0; ch < BF_EQ_CHANNELS; ch++) {
+		chip->eq[ch].slot = -1;
+		chip->eq[ch].slope_db = 6;
 		for (band = 0; band < 3; band++)
-			chip->eq[strip].band_q[band] = 100;
+			chip->eq[ch].band_q[band] = 100;
 	}
 }
 
 int babyface_create_eq(struct snd_usb_babyface *chip)
 {
-	static const char *const names[4] = { "AN1", "AN2", "AN3", "AN4" };
 	static const char *const params[] = {
 		"EQ Enable",
 		"EQ Band 1 Type", "EQ Band 2 Type", "EQ Band 3 Type",
@@ -4885,13 +4984,13 @@ int babyface_create_eq(struct snd_usb_babyface *chip)
 	};
 	int strip, i, err;
 
-	for (strip = 0; strip < 4; strip++) {
-		for (i = 0; i < 15; i++) {
+	for (strip = 0; strip < ARRAY_SIZE(bf_eq_strips); strip++) {
+		for (i = 0; i < ARRAY_SIZE(params); i++) {
 			struct snd_kcontrol *kctl;
 			char name[64];
 
-			snprintf(name, sizeof(name), "%s %s", names[strip],
-				 params[i]);
+			snprintf(name, sizeof(name), "%s %s",
+				 bf_eq_strips[strip].name, params[i]);
 			kctl = snd_ctl_new1(&(struct snd_kcontrol_new){
 				.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
 				.name = "EQ",

@@ -15,6 +15,8 @@ playback-solid but drop the occasional capture buffer.
 - 6 output masters and mutes
 - the full 6x14 crosspoint matrix
 - 4 preamp gains, phantom power and PAD
+- the DSP EQ of every input and output: 3 bands and a low cut. The unit runs
+  21 mono EQs up to 48 kHz, 10 up to 96 kHz and 5 above; one more is refused
 - pitch/varispeed, loopback, width per stereo source, FX send, MS processing,
   input link, AN 1>2
 - clock source, optical out format (ADAT/S/PDIF), reference level, phase and

@@ -63,6 +63,7 @@ libasound_module_pcm_tuxmix.so  ← PipeWire via spa-alsa (sink/source)
 | Multi-channel PCM (2-12 ch, full 14-word frame) | ✅ (12-ch capture + playback verified; capture is the device's own order, AS1/2 on ch4/5, since 2026-10-23) |
 | Default mixer state at probe (playback → all outputs at unity; hardware inputs not routed; analog masters -20 dB, digital 0 dB) | ✅ (inputs-off default 2026-09-28, see "Power-on defaults") |
 | DSP EQ (eq.c): 4 strips × 3-band bell/shelf + low cut, 64-byte bulk coeff blocks on ep 0x0A | ✅ HARDWARE-VALIDATED 2026-08-27 on the mic (bell ±6 dB @ 200 Hz, +6 dB @ 3 kHz, low cut 100/300 Hz on/off; `eq_selftest` ~1 LSB vs the captures). Fixed-point Q27 (CORDIC + exp2, no FPU). NOTE: the loopback taps the record bus POST-EQ, so the input EQ is not measurable on the loopback chain (ear-validated instead) |
+| EQ on the AS1/2 and ADAT inputs and on the outputs, with the unit's slots handed out by the driver | Block headers match a TotalMix FX capture of the same steps (2026-12-16, `eq_slot_selftest`); not yet checked on hardware |
 | Preamp state sync from 0x17 readback at probe | ✅ |
 | Mixer-state persistence across interface re-probes (usbfs claim → detach → re-probe restores 48V/gains/crosspoints/pitch/flags) | Removed 2026-10: udev's `alsactl restore` overwrote it on every card add (see "Re-probe resilience"); a reset-resume no longer re-probes |
 | PM: suspend/resume with full cached-state restore (cold init + mixer re-apply) | ✅ |
