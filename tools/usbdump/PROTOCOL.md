@@ -1795,6 +1795,11 @@ measured ones). 0x38 = 0x04000000 + byte1 = 0x00 = low cut OFF.
 Header byte1 = 2^n − 1 (n = poles): 0x01 = 6, 0x03 = 12, 0x07 = 18,
 0x0F = 24 dB/oct.
 
+**The word depends on the rate (2026-12-16)**: 20 Hz at 12 dB/oct is
+0x00038188 at 48 kHz, 0x0001C122 at 96 kHz and 0x0000E0AA at 192 kHz. The
+fit above is `2^27 · w/(1+w)` with `w = 2π·f_pole/fs` (K × 1.5267 is
+2^27 · 2π/48000 and 11656/1.5267 is 48000/2π), so f scales with 48000/fs.
+
 ### EQ labeled shelf sweep — cap_eq8d.pcap (2026-08-23)
 
 Low band, type SHELF (toggled from bell): gain +6/0/-6 @ 200 Hz, then

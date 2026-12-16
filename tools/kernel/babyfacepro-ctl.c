@@ -4477,32 +4477,36 @@ static u8 bf_eq_lc_slope_byte(s32 slope_db)
 	return 0;
 }
 
-/* The 0x38 low-cut frequency word: round(K.f'.(11656)/(11656+f')) with
- * K = 11508, f' = f x slope-compensation factor (cap_eq9 fit, 0.003%;
- * the slope factor keeps the composite -3 dB point constant).
+/* The 0x38 low-cut frequency word.  At 48 kHz it is K.f'.11656/(11656+f')
+ * with K = 11508 and f' = f x the slope's factor, which keeps the composite
+ * -3 dB point constant (cap_eq9 fit, 0.003%).  That is 2^27.w/(1+w) with w
+ * the pole's 2.pi.f/fs, so f' scales with 48000/fs: TotalMix FX sends half
+ * the word at 96 kHz and a quarter at 192 kHz for the same frequency.
  */
-static u32 bf_eq_lc_freq_raw(s32 freq_hz, s32 slope_db)
+static u32 bf_eq_lc_freq_raw(s32 freq_hz, s32 slope_db, s32 fs)
 {
-	s64 f, word;
+	s64 num, den;
+	s32 factor = 10000;
 
 	if (freq_hz <= 0)
 		return BF_EQ_LC_OFF;
-	f = freq_hz;
 	switch (slope_db) {
 	case 6:
-		f = div_s64(f * 15267, 10000);
+		factor = 15267;
 		break;
 
 	case 18:
-		f = div_s64(f * 8061, 10000);
+		factor = 8061;
 		break;
 
 	case 24:
-		f = div_s64(f * 6977, 10000);
+		factor = 6977;
 		break;
 	}
-	word = div64_s64(11508 * f * 11656 + (11656 + f) / 2, 11656 + f);
-	return (u32)word;
+	/* f' x 48000/fs as a fraction: num / (5.fs), from 48000/10000. */
+	num = (s64)freq_hz * factor * 24;
+	den = 11656 * 5 * (s64)fs + num;
+	return (u32)div64_s64(11508 * 11656 * num + den / 2, den);
 }
 
 /* The EQ strips: one control set each, two values for a stereo pair, as
@@ -4637,7 +4641,7 @@ static int bf_eq_send(struct snd_usb_babyface *chip, int ch)
 	bf_eq_build_block(b, e->slot, bf_eq_channel_byte(ch), true,
 			  e->lc_hz > 0 ? bf_eq_lc_slope_byte(e->slope_db) : 0,
 			  bands, shared,
-			  bf_eq_lc_freq_raw(e->lc_hz, e->slope_db));
+			  bf_eq_lc_freq_raw(e->lc_hz, e->slope_db, fs));
 	return bf_eq_upload(chip, b);
 }
 

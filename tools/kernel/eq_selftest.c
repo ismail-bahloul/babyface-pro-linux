@@ -280,14 +280,14 @@ int main(void)
 
 	/* low cut: formula + slope bytes */
 	{
-		uint32_t w100 = bf_eq_lc_freq_raw(100, 12);
-		uint32_t w_off = bf_eq_lc_freq_raw(0, 12);
+		uint32_t w100 = bf_eq_lc_freq_raw(100, 12, 48000);
+		uint32_t w_off = bf_eq_lc_freq_raw(0, 12, 48000);
 		int monotone = 1;
 		uint32_t prev = 0;
 		int h;
 
 		for (h = 10; h <= 20000; h += 10) {
-			uint32_t v = bf_eq_lc_freq_raw(h, 12);
+			uint32_t v = bf_eq_lc_freq_raw(h, 12, 48000);
 			if (v < prev)
 				monotone = 0;
 			prev = v;
@@ -300,6 +300,51 @@ int main(void)
 		    bf_eq_lc_slope_byte(18) != 0x07 ||
 		    bf_eq_lc_slope_byte(24) != 0x0F) {
 			printf("ERR low-cut check failed\n");
+			fails++;
+		}
+	}
+
+	/* The words TotalMix FX sent: the 12 dB/oct sweep at 48 kHz (cap_eq9),
+	 * the four slopes at 20 Hz (cap_eq7), and 20 Hz at the three rate
+	 * families (2026-12-16).
+	 */
+	{
+		static const struct {
+			int hz, slope, fs;
+			uint32_t word;
+		} lc[] = {
+			{ 20, 12, 48000, 0x00038180 },
+			{ 30, 12, 48000, 0x0005411A },
+			{ 50, 12, 48000, 0x0008BE02 },
+			{ 75, 12, 48000, 0x000D15DD },
+			{ 100, 12, 48000, 0x001168FE },
+			{ 150, 12, 48000, 0x001A0131 },
+			{ 200, 12, 48000, 0x002286D9 },
+			{ 300, 12, 48000, 0x00335B73 },
+			{ 500, 12, 48000, 0x0054301C },
+			{ 20, 6, 48000, 0x000558FF },
+			{ 20, 18, 48000, 0x0002D3B9 },
+			{ 20, 24, 48000, 0x00027285 },
+			{ 20, 12, 48000, 0x00038188 },
+			{ 20, 12, 96000, 0x0001C122 },
+			{ 20, 12, 192000, 0x0000E0AA },
+		};
+		double worst = 0;
+		unsigned int n;
+
+		for (n = 0; n < sizeof(lc) / sizeof(lc[0]); n++) {
+			double e = fabs((double)bf_eq_lc_freq_raw(lc[n].hz,
+								  lc[n].slope,
+								  lc[n].fs) /
+					lc[n].word - 1);
+
+			if (e > worst)
+				worst = e;
+		}
+		printf("low cut: worst error vs the captures %.4f%%\n",
+		       worst * 100);
+		if (worst > 0.0001) {
+			printf("ERR low cut off the captured words\n");
 			fails++;
 		}
 	}
