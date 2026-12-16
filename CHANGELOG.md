@@ -15,8 +15,8 @@
   96 kHz and at four times at 176.4 and 192 kHz, because the driver sent
   the same value at every rate. At 44.1 kHz it was 8 % too low.
 - An EQ that TotalMix FX left on, on a channel the driver did not know,
-  no longer stays on under Linux: the driver empties all the unit's EQ
-  slots at load, as TotalMix FX does.
+  no longer stays on under Linux: the driver releases all the unit's EQ
+  channels and slots at load.
 
 ## 0.2.10 (2026-12-10)
 

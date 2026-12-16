@@ -4711,11 +4711,11 @@ static int bf_eq_attach_all(struct snd_usb_babyface *chip)
 	return left;
 }
 
-/* Empty every slot of the unit and send the EQs again: at probe and
- * resume, when the unit may hold anything, and at a rate change, where the
- * coefficients and the number of slots both depend on the rate.  An EQ that
- * no longer fits stays on in its control and gets a slot when there is room
- * again.  A failure leaves eq_stale set, which retries at the next
+/* Release every channel and slot of the unit and send the EQs again: at
+ * probe and resume, when the unit may hold anything, and at a rate change,
+ * where the coefficients and the number of slots both depend on the rate.
+ * An EQ that no longer fits stays on in its control and gets a slot when
+ * there is room again.  A failure leaves eq_stale set, which retries at the next
  * hw_params.
  *
  * The caller holds chip->mutex, as for every function above that writes.
@@ -4727,8 +4727,18 @@ int bf_eq_reupload(struct snd_usb_babyface *chip)
 	lockdep_assert_held(&chip->mutex);
 
 	chip->eq_stale = true;
-	for (i = 0; i < BF_EQ_CHANNELS; i++)
+	/* The unit keeps which slot a channel runs in, and only a block that
+	 * names the channel takes it out.  One that is left there goes silent
+	 * or runs the filter of whoever gets the slot next (measured on a
+	 * Babyface Pro FS).  RME's driver releases the channels this way at a
+	 * rate change, all with slot 0, and empties the slots when it starts.
+	 */
+	for (i = 0; i < BF_EQ_CHANNELS; i++) {
 		chip->eq[i].slot = -1;
+		ret = bf_eq_send_neutral(chip, 0, bf_eq_channel_byte(i), false);
+		if (ret < 0)
+			return ret;
+	}
 	for (i = 0; i < BF_EQ_SLOTS; i++) {
 		ret = bf_eq_send_neutral(chip, i, 0, false);
 		if (ret < 0)

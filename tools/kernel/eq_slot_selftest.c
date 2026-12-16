@@ -1,6 +1,7 @@
 /* eq_slot_selftest.c - which channel runs its EQ in which slot, without
  * the card: the driver's own control and rate-change code against a
- * simulated unit that keeps the last block of each slot.
+ * simulated unit that keeps the last block of each slot, and the slot each
+ * channel runs in until a block that names the channel releases it.
  *
  * The block headers are compared with what TotalMix FX 2.10 sent for the
  * same steps (usbmon of a Babyface Pro FS, 2026-12-16).  After every step
@@ -30,6 +31,7 @@ static void chk(const char *name, long got, long want)
 static u8 unit[BF_EQ_SLOTS][BF_EQ_BLOCK_LEN];	/* last block per slot */
 static u8 sent[256][BF_EQ_BLOCK_LEN];		/* every block, in order */
 static int nsent, fail_at = -1;
+static int runs_in[0x1c];			/* per channel byte, -1 = none */
 
 static int usb_bulk_msg(struct usb_device *dev, int pipe, void *data, int len,
 			int *actual, int timeout)
@@ -39,6 +41,7 @@ static int usb_bulk_msg(struct usb_device *dev, int pipe, void *data, int len,
 	(void)dev;
 	(void)timeout;
 	if (pipe != 0x0a || len != BF_EQ_BLOCK_LEN || b[0] >= BF_EQ_SLOTS ||
+	    b[2] >= 0x1c ||
 	    nsent == 256) {
 		printf("FAIL bad transfer (ep %d, len %d)\n", pipe, len);
 		exit(1);
@@ -47,6 +50,7 @@ static int usb_bulk_msg(struct usb_device *dev, int pipe, void *data, int len,
 		return -EPIPE;
 	memcpy(sent[nsent++], b, len);
 	memcpy(unit[b[0]], b, len);
+	runs_in[b[2]] = b[3] == 0x80 ? b[0] : -1;
 	*actual = len;
 	return 0;
 }
@@ -56,8 +60,13 @@ static struct snd_usb_babyface chip;
 
 static void start(unsigned int rate)
 {
+	int i;
+
 	memset(&chip, 0, sizeof(chip));
-	memset(unit, 0xff, sizeof(unit));	/* left by another system */
+	/* Left by another system: something in every slot and channel. */
+	memset(unit, 0xff, sizeof(unit));
+	for (i = 0; i < 0x1c; i++)
+		runs_in[i] = i % BF_EQ_SLOTS;
 	chip.dev = &udev;
 	chip.rate = rate;
 	bf_eq_defaults(&chip);
@@ -105,23 +114,23 @@ static long hdr(int n)
 
 static int running(void)
 {
-	int s, n = 0;
+	int ch, n = 0;
 
-	for (s = 0; s < BF_EQ_SLOTS; s++)
-		n += unit[s][3] == 0x80;
+	for (ch = 0; ch < BF_EQ_CHANNELS; ch++)
+		n += runs_in[bf_eq_channel_byte(ch)] >= 0;
 	return n;
 }
 
-/* The slot that runs a channel byte, -1 for none, -2 for more than one. */
+/* The slot that runs a channel byte: -1 for none, -2 when the slot now
+ * belongs to another channel.
+ */
 static int slot_of(int channel)
 {
-	int s, at = -1;
+	int s = runs_in[channel];
 
-	for (s = 0; s < BF_EQ_SLOTS; s++) {
-		if (unit[s][3] == 0x80 && unit[s][2] == channel)
-			at = at == -1 ? s : -2;
-	}
-	return at;
+	if (s >= 0 && (unit[s][3] != 0x80 || unit[s][2] != channel))
+		return -2;
+	return s;
 }
 
 /* Whether the unit runs what the driver believes it does. */
@@ -143,9 +152,12 @@ static void probe(void)
 	int i, bad = 0;
 
 	start(48000);
-	chk("probe: blocks sent", nsent, 22);
+	chk("probe: blocks sent", nsent, 24 + 22);
+	for (i = 0; i < 24; i++)
+		bad += hdr(i) != (long)bf_eq_channel_byte(i) << 8;
+	chk("probe: channels not released", bad, 0);
 	for (i = 0; i < 22; i++)
-		bad += hdr(i) != (long)i << 24;
+		bad += hdr(24 + i) != (long)i << 24;
 	chk("probe: slots not emptied", bad, 0);
 	chk("probe: EQs running", running(), 0);
 }
@@ -296,7 +308,7 @@ static void failures(void)
 		bad += chip.eq_stale || !agree() || running() != 3;
 		n++;
 	}
-	for (at = 0; at < 28; at++) {
+	for (at = 0; at < 24 + 22 + 6; at++) {
 		nsent = 0;
 		fail_at = at;
 		bad += bf_eq_reupload(&chip) != -EPIPE || !chip.eq_stale;
