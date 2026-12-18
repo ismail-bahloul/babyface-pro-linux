@@ -17,6 +17,11 @@
 - An EQ that TotalMix FX left on, on a channel the driver did not know,
   no longer stays on under Linux: the driver releases all the unit's EQ
   channels and slots at load.
+- Host FX: the effect no longer feeds its own input. With Host FX Switch
+  on, the FX return (playback 13/14) came back on the FX bus (capture
+  13/14) at 0 dB, because the unit routed the return into the FX bus and
+  the driver never cleared it. An echo got extra repeats about 20 ms after
+  each one and died away slower than set. The driver now writes 0 there.
 
 ## 0.2.10 (2026-12-10)
 
