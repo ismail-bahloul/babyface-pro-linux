@@ -2581,6 +2581,33 @@ static int bf_fxr_put(struct snd_kcontrol *kctl,
 	return 1;
 }
 
+/* The FX return is a source of the FX send block as well (idx 24 and 25,
+ * as in every output's block), and nothing ever wrote it there.  Measured
+ * on a Pro FS (2026-12-18): the unit had FX L -> L and FX R -> R at
+ * 0x2000 (0 dB) in that block, so with Host FX Switch on, playback 13/14
+ * came straight back on capture 13/14 and a host effect fed its own input
+ * (an echo got extra repeats 19.5 ms after each one).  Writing 0 to the
+ * four cells removed the loop and left the sends to the FX bus as they
+ * were.  TotalMix FX has no control for this path.
+ */
+static int bf_fx_bus_return_off(struct snd_usb_babyface *chip)
+{
+	u16 base_l = BF_REG_XPOINT_BASE_L + BF_REG_XPOINT_STRIDE * BF_OUT_FX;
+	u16 base_r = BF_REG_XPOINT_BASE_R + BF_REG_XPOINT_STRIDE * BF_OUT_FX;
+	const u16 cells[] = {
+		base_l + BF_FXR_IDX_L, base_l + BF_FXR_IDX_R,
+		base_r + BF_FXR_IDX_L, base_r + BF_FXR_IDX_R,
+	};
+	int i, ret;
+
+	for (i = 0; i < ARRAY_SIZE(cells); i++) {
+		ret = bf_vendor_write(chip, BF_REQ_CROSSPOINT, 0, cells[i]);
+		if (ret < 0)
+			return ret;
+	}
+	return 0;
+}
+
 /* Write every FX level back, after a reset or a resume.  chip->mutex held. */
 int bf_fx_restore(struct snd_usb_babyface *chip)
 {
@@ -2597,7 +2624,7 @@ int bf_fx_restore(struct snd_usb_babyface *chip)
 		if (ret < 0)
 			return ret;
 	}
-	return 0;
+	return bf_fx_bus_return_off(chip);
 }
 
 int babyface_create_fx_levels(struct snd_usb_babyface *chip)
