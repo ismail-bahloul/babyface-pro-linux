@@ -1,6 +1,6 @@
 # Install
 
-Three ways to get `snd-usb-babyface-pro` running. The card then works like
+Four ways to get `snd-usb-babyface-pro` running. The card then works like
 any other ALSA / PipeWire device, and its mixer is the normal ALSA control
 set: `amixer -c <n> controls`.
 
@@ -27,6 +27,22 @@ sudo dkms add     -m snd-usb-babyface-pro -v 0.2.10
 sudo dkms install -m snd-usb-babyface-pro -v 0.2.10
 sudo modprobe snd-usb-babyface-pro
 ```
+
+## NixOS
+
+[babyface-pro-nix](https://codeberg.org/flosse/babyface-pro-nix) packages the
+driver and TuxMix, with a NixOS module that builds the driver for the system's
+kernel and sets up the PipeWire rules:
+
+```nix
+hardware.rme-babyface-pro = {
+  enable = true;
+  tuxmix.enable = true;
+};
+```
+
+It is a community project, maintained outside this repository: report
+packaging problems there, and driver bugs here.
 
 ## Reloading the module
 

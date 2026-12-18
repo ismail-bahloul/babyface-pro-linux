@@ -33,6 +33,9 @@ hardware, and the only implementation of this mode on Linux.
 paru -S snd-usb-babyface-pro-dkms     # Arch, CachyOS
 ```
 
+NixOS: [babyface-pro-nix](https://codeberg.org/flosse/babyface-pro-nix), a
+community package of the driver and TuxMix, maintained outside this repository.
+
 Other distributions, and the manual build: [install guide](docs/install.md).
 
 ## A mixer to go with it
