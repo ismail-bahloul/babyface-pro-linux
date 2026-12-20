@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.11 (2026-12-20)
+
 ### Added
 - EQ on every channel: the AS1/2 and ADAT inputs and all the outputs have
   the controls AN1 to AN4 had ("AS1/2 EQ Enable", "PH3/4 Output EQ
@@ -9,6 +11,8 @@
   number of mono EQs: 21 up to 48 kHz, 10 up to 96 kHz and 5 above.
   Switching on one more fails with "no space left on device", and the EQs
   that a higher rate leaves out come back when there is room again.
+  The sound of the AS1/2 and ADAT input EQs is not checked yet: that
+  takes an optical source.
 
 ### Fixed
 - EQ low cut above 48 kHz: it cut at twice the set frequency at 88.2 and
