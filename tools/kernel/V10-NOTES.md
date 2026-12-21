@@ -45,6 +45,15 @@ across patches) and what v10-code does with each point.
   hw_params after the rate changed: it is retried. Patch 7.
 - Doc: caiaq, the class-compliant mixer quirk, PipeWire and usbfs,
   the URB sizing, appl_ptr, the section name, the OUT wheel. Patch 8.
+- UAPI settled (the user's call, second round): the "Stereo Split
+  Switch" controls are dropped (patch 3) - they changed nothing in
+  the hardware, TotalMix writes nothing for a split either, and the
+  cache was read nowhere else. The crosspoint controls are named
+  with their destination ("PB1 to AN1/2 Playback Volume", patch 2).
+  "Front Panel Button" is enumerated (None/IN/SET/MIX/OUT/SELECT/
+  DIM, patch 6). "Front Panel Selection" writes in the re-probe
+  restore window fail with -EAGAIN instead of being silently
+  dropped (patch 6).
 
 ## To do when the series is cut
 
@@ -70,14 +79,6 @@ across patches) and what v10-code does with each point.
   TotalMix does when the pair is split.
 - AN3/AN4 gain in 0.5 dB steps (patch 3): the class-compliant quirk has
   0..18; check the steps TotalMix writes for the instrument inputs.
-
-## Open: the user's call (UAPI)
-
-- Stereo Split Switch controls change nothing in the hardware (patch 3).
-- Front Panel Button is an integer, not an enumerated control (patch 6).
-- Front Panel Selection writes dropped for 3 s after a re-probe
-  (patch 6).
-- Crosspoint names without the destination (patch 2).
 
 ## Not done (low value)
 

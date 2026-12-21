@@ -172,9 +172,9 @@ The front-panel SELECT selection is the exception: it is not in the
 0x17 readback, so the driver has to be told it once and cannot know
 whether it changed meanwhile.  The driver tracks whether a unit has
 been probed since the module was loaded.  After a boot it takes the
-values alsactl restores; a re-probe of an already-seen unit ignores
-them and leaves the pairs unknown, because SELECT may have been pressed
-since the last store.  The "Front Panel Selection" controls let
+values alsactl restores; a re-probe of an already-seen unit fails
+them with -EAGAIN and leaves the pairs unknown, because SELECT may
+have been pressed since the last store.  The "Front Panel Selection" controls let
 software correct the selection (see below).
 
 Front-panel emulation: the driver plays TotalMix's role
@@ -220,7 +220,8 @@ setting the control to what the LEDs show for the pair tells it.  The
 values alsactl restores right after a probe are the ones of its last
 store: after a boot that is the newest record there is, but a re-probe
 of a unit already seen may follow SELECT presses made since, so the
-driver ignores them then and leaves the pairs unknown.  The stored
+driver fails those writes with -EAGAIN then and leaves the pairs
+unknown.  The stored
 values can be wrong only if the selection was changed while the driver
 was not running (the unit used on its own, or with another host).  The relevant code
 comments (``babyface_panel_start()``, the ``panel_select_armed``

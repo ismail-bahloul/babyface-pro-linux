@@ -626,6 +626,11 @@ static int bf_xpoint_put(struct snd_kcontrol *kctl,
 	return 1;
 }
 
+/* Output pairs in the canonical order (AN1/2, PH3/4, AS1/2, ...). */
+static const char *const bf_out_names[6] = {
+	"AN1/2", "PH3/4", "AS1/2", "ADAT3/4", "ADAT5/6", "ADAT7/8"
+};
+
 int babyface_create_xpoints(struct snd_usb_babyface *chip)
 {
 	struct snd_kcontrol *kctl;
@@ -647,10 +652,15 @@ int babyface_create_xpoints(struct snd_usb_babyface *chip)
 			}, chip);
 			if (!kctl)
 				return -ENOMEM;
-			/* Name the control by its source: "AN1 Playback Volume",
-			 * "PB1 Playback Volume"... with a unique index.
+			/* Name the control by its source and destination
+			 * ("PB1 to AN1/2 Playback Volume"): the same name on
+			 * six outputs, told apart only by index, is not usable
+			 * in a mixer application.
 			 */
 			strscpy(kctl->id.name, bf_sources[src].name,
+				sizeof(kctl->id.name));
+			strlcat(kctl->id.name, " to ", sizeof(kctl->id.name));
+			strlcat(kctl->id.name, bf_out_names[out],
 				sizeof(kctl->id.name));
 			strlcat(kctl->id.name, " Playback Volume",
 				sizeof(kctl->id.name));
@@ -666,16 +676,13 @@ int babyface_create_xpoints(struct snd_usb_babyface *chip)
 
 int babyface_create_masters(struct snd_usb_babyface *chip)
 {
-	static const char * const out_names[6] = {
-		"AN1/2", "PH3/4", "AS1/2", "ADAT3/4", "ADAT5/6", "ADAT7/8"
-	};
 	struct snd_kcontrol *kctl;
 	int i, err;
 
 	for (i = 0; i < 6; i++) {
 		kctl = snd_ctl_new1(&(struct snd_kcontrol_new){
 			.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
-			.name = out_names[i],
+			.name = bf_out_names[i],
 			.index = i,
 			.access = SNDRV_CTL_ELEM_ACCESS_READWRITE |
 				  SNDRV_CTL_ELEM_ACCESS_TLV_READ,
@@ -698,7 +705,7 @@ int babyface_create_masters(struct snd_usb_babyface *chip)
 		 */
 		kctl = snd_ctl_new1(&(struct snd_kcontrol_new){
 			.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
-			.name = out_names[i],
+			.name = bf_out_names[i],
 			.index = i,
 			.info = snd_ctl_boolean_mono_info,
 			.get = bf_mute_get,
@@ -712,7 +719,7 @@ int babyface_create_masters(struct snd_usb_babyface *chip)
 		if (err < 0)
 			return err;
 
-		dev_dbg(&chip->dev->dev, "output %d = %s\n", i, out_names[i]);
+		dev_dbg(&chip->dev->dev, "output %d = %s\n", i, bf_out_names[i]);
 	}
 
 	return 0;
@@ -816,49 +823,6 @@ static int bf_phase_put(struct snd_kcontrol *kctl,
 	ret = bf_phase_apply(chip, mic, invert);
 	if (ret < 0)
 		return ret;
-	return 1;
-}
-
-/* Stereo split: a state for the mixer applications, nothing on the wire.
- *
- * TotalMix FX writes no AN1/2 crosspoint when a playback pair is split or
- * joined again (usbmon, 2026-12-01, pair at -26.6 dB in AN1/2, width
- * +1.00): a joined pair and the same pair split into a hard-left and a
- * hard-right mono strip feed AN1/2 the same cells, left channel to the
- * left output, right channel to the right one, at the same level.  Only
- * the fader moves after the split are per channel.
- *
- * This used to write 0x2000 for the left channel and 0x0000 for the
- * right one into AN1/2: a pair turned down or muted there jumped to 0 dB
- * on its left side, and its right side went silent.
- *
- * Not measured: a pair split while its width is not +1.00.  The cached
- * width keeps applying.
- */
-static int bf_split_get(struct snd_kcontrol *kctl,
-			struct snd_ctl_elem_value *ucontrol)
-{
-	struct snd_usb_babyface *chip = snd_kcontrol_chip(kctl);
-	int pb = kctl->private_value;
-
-	guard(mutex)(&chip->mutex);
-	ucontrol->value.integer.value[0] = chip->split[pb];
-	return 0;
-}
-
-static int bf_split_put(struct snd_kcontrol *kctl,
-			struct snd_ctl_elem_value *ucontrol)
-{
-	struct snd_usb_babyface *chip = snd_kcontrol_chip(kctl);
-	int pb = kctl->private_value;
-	bool split = ucontrol->value.integer.value[0];
-
-	guard(mutex)(&chip->mutex);
-	if (chip->shutdown)
-		return -ENODEV;
-	if (split == chip->split[pb])
-		return 0;
-	chip->split[pb] = split;
 	return 1;
 }
 
@@ -1045,8 +1009,8 @@ static int bf_trim_put(struct snd_kcontrol *kctl, struct snd_ctl_elem_value *uco
 	return ret;
 }
 
-/* Phase, stereo split and input trim - registered together since all
- * three are per-input-strip controls layered on the same AN1/2 monitor
+/* Phase and input trim - registered together since both
+ * are per-input-strip controls layered on the same AN1/2 monitor
  * bus crosspoint registers the matrix in babyface_create_xpoints()
  * already created controls for.
  */
@@ -1069,25 +1033,6 @@ int babyface_create_trim(struct snd_usb_babyface *chip)
 			return -ENOMEM;
 		strscpy(kctl->id.name, bf_sources[src].name, sizeof(kctl->id.name));
 		strlcat(kctl->id.name, " Phase Switch", sizeof(kctl->id.name));
-		err = snd_ctl_add(chip->card, kctl);
-		if (err < 0)
-			return err;
-	}
-
-	for (src = 0; src < 6; src++) {
-		kctl = snd_ctl_new1(&(struct snd_kcontrol_new){
-			.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
-			.name = "Stereo Split Switch",
-			.index = src,
-			.info = snd_ctl_boolean_mono_info,
-			.get = bf_split_get,
-			.put = bf_split_put,
-			.private_value = src,
-		}, chip);
-		if (!kctl)
-			return -ENOMEM;
-		strscpy(kctl->id.name, bf_sources[8 + src].name, sizeof(kctl->id.name));
-		strlcat(kctl->id.name, " Stereo Split Switch", sizeof(kctl->id.name));
 		err = snd_ctl_add(chip->card, kctl);
 		if (err < 0)
 			return err;
@@ -2133,6 +2078,11 @@ static const char *const bf_panel_out_texts[] = {
 
 static const char *const bf_panel_select_texts[] = {
 	"Left", "Right", "Both", "None", "Unknown", NULL
+};
+
+/* Item i is the BF_PANEL_BTN_* value i (babyfacepro.h). */
+static const char *const bf_panel_button_texts[] = {
+	"None", "IN", "SET", "MIX", "OUT", "SELECT", "DIM", NULL
 };
 
 /* byte3 button flash -> event code (0 = none).  The idle byte3 is 0x40;
@@ -3205,12 +3155,8 @@ void babyface_panel_stop(struct snd_usb_babyface *chip)
 static int bf_panel_button_info(struct snd_kcontrol *kctl,
 				struct snd_ctl_elem_info *uinfo)
 {
-	uinfo->type = SNDRV_CTL_ELEM_TYPE_INTEGER;
-	uinfo->count = 1;
-	uinfo->value.integer.min = 0;
-	uinfo->value.integer.max = BF_PANEL_BTN_DIM;
-	uinfo->value.integer.step = 1;
-	return 0;
+	return snd_ctl_enum_info(uinfo, 1, BF_PANEL_BTN_DIM + 1,
+					 bf_panel_button_texts);
 }
 
 static int bf_panel_button_get(struct snd_kcontrol *kctl,
@@ -3218,7 +3164,7 @@ static int bf_panel_button_get(struct snd_kcontrol *kctl,
 {
 	struct snd_usb_babyface *chip = snd_kcontrol_chip(kctl);
 
-	ucontrol->value.integer.value[0] = READ_ONCE(chip->panel_button);
+	ucontrol->value.enumerated.item[0] = READ_ONCE(chip->panel_button);
 	return 0;
 }
 
@@ -3318,9 +3264,12 @@ static int bf_panel_select_put(struct snd_kcontrol *kctl,
 	 * may have taken SELECT presses since that store, and a wrong
 	 * selection makes SET and the wheels act on a channel that is not
 	 * the lit one: leave the pair unknown, as for a never-seen pair.
+	 * Fail the write instead of dropping it silently, so the caller
+	 * (alsactl restoring a stale store) sees it did not take; writes
+	 * succeed once the restore window is over.
 	 */
 	if (restore && chip->reprobe)
-		return 0;
+		return -EAGAIN;
 
 	guard(mutex)(&chip->mutex);
 	if (chip->shutdown)

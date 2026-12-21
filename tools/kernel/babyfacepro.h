@@ -415,12 +415,6 @@ struct snd_usb_babyface {
 					 * scales the cached crosspoints on
 					 * the wire (bf_mono_cell).
 					 */
-	bool split[6];			/* stereo split, playback pairs PB1-PB6
-					 * (bf_sources idx 8-13); a state for
-					 * the mixer applications only, it
-					 * writes nothing (TotalMix FX does
-					 * not either, see bf_split_put).
-					 */
 	int ref_level[2];		/* IN3, IN4 ref level, each one of
 					 * the BF_REF_LEVEL_* values
 					 * (0 = +4dBu, the default)
