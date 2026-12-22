@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.12 (2026-12-22)
 
 ### Added
 - `AN1/2 FX Send Stereo Switch` and `AN3/4 FX Send Stereo Switch`: on, the
