@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Added
+- `AN1/2 FX Send Stereo Switch` and `AN3/4 FX Send Stereo Switch`: on, the
+  pair reaches the FX bus as stereo, the first input on the left and the
+  second on the right, as TotalMix FX does with a linked pair. Off by
+  default.
+
+### Changed
+- The FX send of a single analog input is 3 dB lower on each side of the FX
+  bus, TotalMix FX's level for an input in the middle.
+
 ## 0.2.11 (2026-12-20)
 
 ### Added

@@ -2297,6 +2297,34 @@ int babyface_create_xwidths(struct snd_usb_babyface *chip)
 	return 0;
 }
 
+/* One side of a source's FX send, for the level `v` of its control.  A
+ * stereo source has it on both sides (its left channel goes to the left
+ * one, its right channel to the right).  A mono input goes to the middle,
+ * unless its pair is sent as stereo: then the odd input goes to the left
+ * only and the even one to the right only, at the full level.  As
+ * TotalMix FX writes it (cap_an2.pcap, AN1/2 split then linked, at 0 dB):
+ *	split	AN1 0x0b5c / 0x0b5c	AN2 0x0b5c / 0x0b5c
+ *	linked	AN1 0x1000 / 0		AN2 0 / 0x1000
+ */
+static u16 bf_fxs_side(int src, u16 v, bool stereo, bool left)
+{
+	if (src >= BF_SRC_STEREO)
+		return v;
+	if (stereo)
+		return left == !(src & 1) ? v : 0;
+	return (u16)(((u32)v * BF_FX_SEND_CENTER + BF_FX_SEND_TOP / 2) /
+		     BF_FX_SEND_TOP);
+}
+
+static int bf_fxs_write(struct snd_usb_babyface *chip, int src, u16 v)
+{
+	bool stereo = src < BF_SRC_STEREO && chip->fxs_stereo[src / 2];
+
+	return bf_xpoint_write(chip, BF_OUT_FX, src,
+			       bf_fxs_side(src, v, stereo, true),
+			       bf_fxs_side(src, v, stereo, false));
+}
+
 static int bf_fx_send_info(struct snd_kcontrol *kctl,
 			   struct snd_ctl_elem_info *uinfo)
 {
@@ -2338,7 +2366,7 @@ static int bf_fx_send_put(struct snd_kcontrol *kctl,
 		return -ENODEV;
 	if (v == chip->fxs[0])
 		return 0;
-	ret = bf_xpoint_write(chip, BF_OUT_FX, 0, v, v);
+	ret = bf_fxs_write(chip, 0, v);
 	if (ret < 0)
 		return ret;
 	chip->fxs[0] = v;
@@ -2348,7 +2376,8 @@ static int bf_fx_send_put(struct snd_kcontrol *kctl,
 /* FX send, per source: TotalMix FX's "send FX" knob of every input and
  * playback strip.  It is the source's crosspoint into the FX bus, the block
  * after the six outputs (0x0138 on), with the same level on both sides:
- * the AN 1/2 playback strip writes PB1 at 0x0144 / 0x015f.  0 dB is
+ * the AN 1/2 playback strip writes PB1 at 0x0144 / 0x015f (AN1-4 have
+ * their own placement, see bf_fxs_side()).  0 dB is
  * 0x1000 and the level is linear in amplitude (-1.5 dB 0x0d76, -5.5 dB
  * 0x087e, -61.5 dB 0x0003).  "FX Send Volume" above is the AN1 one.
  */
@@ -2389,10 +2418,58 @@ static int bf_fxs_put(struct snd_kcontrol *kctl,
 		return -ENODEV;
 	if (nv == chip->fxs[src])
 		return 0;
-	ret = bf_xpoint_write(chip, BF_OUT_FX, src, nv, nv);
+	ret = bf_fxs_write(chip, src, nv);
 	if (ret < 0)
 		return ret;
 	chip->fxs[src] = nv;
+	return 1;
+}
+
+/* Whether an analog input pair reaches the FX bus as a stereo source, its
+ * two inputs left and right, as TotalMix FX does with a linked pair.  Off
+ * by default: a single microphone belongs in the middle.  It is apart from
+ * "AN1/2 Link", which is on by default and has no AN3/4 counterpart.
+ */
+static int bf_fxs_stereo_get(struct snd_kcontrol *kctl,
+			     struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_usb_babyface *chip = snd_kcontrol_chip(kctl);
+
+	guard(mutex)(&chip->mutex);
+	ucontrol->value.integer.value[0] = chip->fxs_stereo[kctl->private_value];
+	return 0;
+}
+
+static int bf_fxs_stereo_write(struct snd_usb_babyface *chip, int pair)
+{
+	int ret;
+
+	ret = bf_fxs_write(chip, pair * 2, chip->fxs[pair * 2]);
+	if (ret < 0)
+		return ret;
+	return bf_fxs_write(chip, pair * 2 + 1, chip->fxs[pair * 2 + 1]);
+}
+
+static int bf_fxs_stereo_put(struct snd_kcontrol *kctl,
+			     struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_usb_babyface *chip = snd_kcontrol_chip(kctl);
+	bool on = ucontrol->value.integer.value[0];
+	int pair = kctl->private_value;
+	int ret;
+
+	guard(mutex)(&chip->mutex);
+	if (chip->shutdown)
+		return -ENODEV;
+	if (on == chip->fxs_stereo[pair])
+		return 0;
+	chip->fxs_stereo[pair] = on;
+	ret = bf_fxs_stereo_write(chip, pair);
+	if (ret < 0) {
+		chip->fxs_stereo[pair] = !on;
+		bf_fxs_stereo_write(chip, pair);
+		return ret;
+	}
 	return 1;
 }
 
@@ -2614,8 +2691,7 @@ int bf_fx_restore(struct snd_usb_babyface *chip)
 	int i, ret;
 
 	for (i = 0; i < 14; i++) {
-		ret = bf_xpoint_write(chip, BF_OUT_FX, i, chip->fxs[i],
-				      chip->fxs[i]);
+		ret = bf_fxs_write(chip, i, chip->fxs[i]);
 		if (ret < 0)
 			return ret;
 	}
@@ -2650,6 +2726,26 @@ int babyface_create_fx_levels(struct snd_usb_babyface *chip)
 		/* "AN1 FX Send", "PB1 FX Send"... */
 		scnprintf(name, sizeof(name), "%s FX Send", bf_sources[i].name);
 		strscpy(kctl->id.name, name, sizeof(kctl->id.name));
+		if (!kctl)
+			return -ENOMEM;
+		err = snd_ctl_add(chip->card, kctl);
+		if (err < 0)
+			return err;
+	}
+	for (i = 0; i < 2; i++) {
+		static const char * const stereo_names[2] = {
+			"AN1/2 FX Send Stereo Switch",
+			"AN3/4 FX Send Stereo Switch",
+		};
+
+		kctl = snd_ctl_new1(&(struct snd_kcontrol_new){
+			.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
+			.name = stereo_names[i],
+			.info = snd_ctl_boolean_mono_info,
+			.get = bf_fxs_stereo_get,
+			.put = bf_fxs_stereo_put,
+			.private_value = i,
+		}, chip);
 		if (!kctl)
 			return -ENOMEM;
 		err = snd_ctl_add(chip->card, kctl);
