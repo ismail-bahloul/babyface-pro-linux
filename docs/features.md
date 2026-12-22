@@ -45,6 +45,10 @@ sends) arrives on capture channels 13/14, and with `Host FX Switch` on, the
 unit mixes playback channels 13/14 into the outputs as the FX return. An
 application can run an effect between the two, at 44.1 and 48 kHz.
 
+An analog input goes to the middle of the FX bus, at -3 dB on each side. With
+`AN1/2 FX Send Stereo Switch` or `AN3/4 FX Send Stereo Switch` on, the pair's
+two inputs go left and right at full level, as a linked pair does in TotalMix.
+
 ## Power management
 
 Suspend/resume with full mixer-state restore.

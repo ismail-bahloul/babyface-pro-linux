@@ -7,7 +7,7 @@
  * extract_laws.py - run through selftests.sh.
  *
  * laws: bf_fader_curve bf_fader_raw_to_db2 bf_fader_db2_to_raw
- *	 BF_FADER_DB2_INF bf_width_part
+ *	 BF_FADER_DB2_INF bf_width_part bf_fxs_side
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -108,6 +108,20 @@ int main(void)
 	chk("width 1.00 is plain", bf_width_part(0x4000, 100), 0x4000);
 	chk("width 1.00 no cross", bf_width_part(0x4000, -100), 0);
 	chk("width 0 is mono", bf_width_part(0x2000, 0), 0x1000);
+	/* The FX send of the analog inputs, as TotalMix FX writes it at 0 dB
+	 * (cap_an2.pcap: AN1/2 split, then linked). */
+	for (i = 0; i < 4; i++) {
+		chk("fx send mono L", bf_fxs_side(i, 0x1000, false, true), 0x0b5c);
+		chk("fx send mono R", bf_fxs_side(i, 0x1000, false, false), 0x0b5c);
+		chk("fx send pair L", bf_fxs_side(i, 0x1000, true, true),
+		    i % 2 ? 0 : 0x1000);
+		chk("fx send pair R", bf_fxs_side(i, 0x1000, true, false),
+		    i % 2 ? 0x1000 : 0);
+	}
+	chk("fx send -62.6 dB mono", bf_fxs_side(0, 0x0003, false, true), 0x0002);
+	chk("fx send off", bf_fxs_side(0, 0, false, true), 0);
+	chk("fx send PB1 L", bf_fxs_side(8, 0x1000, false, true), 0x1000);
+	chk("fx send PB1 R", bf_fxs_side(8, 0x1000, false, false), 0x1000);
 	if (fails)
 		printf("== %d FAILURES ==\n", fails);
 	else

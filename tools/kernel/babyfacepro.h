@@ -319,6 +319,10 @@
  */
 #define BF_OUT_FX			6
 #define BF_FX_SEND_TOP			0x1000
+/* What a mono input sends to each side of that bus at 0 dB: TotalMix FX
+ * centres it with its -3 dB pan law (cap_an2.pcap, splitting AN1/2).
+ */
+#define BF_FX_SEND_CENTER		0x0b5c
 /* FX return: a stereo source on every output block, at idx 24 / 25, and
  * 0 dB = 0x4000, not the 0x2000 of the mixer.
  */
@@ -494,6 +498,7 @@ struct snd_usb_babyface {
 	bool host_fx;			/* FX return from the host (BF_ARM_HOST_FX) */
 	s8 xwidth[14];			/* stereo sources' width, -100..100 */
 	u16 fxs[14];			/* FX send per source, 0..0x1000 */
+	bool fxs_stereo[2];		/* AN1/2, AN3/4 sent left and right */
 	u16 fxr[6];			/* FX return per output, 0..0x4000 */
 	u16 dim_saved[2];		/* pre-DIM Main master (L/R) */
 	bool dim;			/* DIM engaged (-20 dB on Main) */
