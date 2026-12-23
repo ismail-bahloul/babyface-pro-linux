@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.13 (2026-12-23)
 
 ### Added
 - `Phase Switch` on every source: the AS1/2 and ADAT inputs and the six
@@ -12,6 +12,9 @@
 - `MS Processor Switch` on every stereo source and on the AN1/2 and AN3/4
   pairs: the two channels are decoded as mid and side.
 - `AN1/2 Width` and `AN3/4 Width`.
+
+The sound of these settings is checked on playbacks and outputs. On the AS1/2
+and ADAT inputs only the values sent to the unit are.
 
 ### Changed
 - `Trim Volume` also acts on the source's FX send, and on both inputs of an
