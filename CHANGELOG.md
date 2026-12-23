@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- `Phase Switch` on every source: the AS1/2 and ADAT inputs and the six
+  playback pairs have one with a left and a right value.
+- `Output Phase Switch` on the six outputs, left and right. The FX return is
+  not inverted, as in TotalMix FX.
+- `Trim Volume` on the AS1/2 and ADAT inputs and on the playbacks, and
+  `Output No Trim Switch` for an output whose mix must ignore the trims.
+- `MS Processor Switch` on every stereo source and on the AN1/2 and AN3/4
+  pairs: the two channels are decoded as mid and side.
+- `AN1/2 Width` and `AN3/4 Width`.
+
+### Changed
+- `Trim Volume` also acts on the source's FX send, and on both inputs of an
+  analog pair whose `FX Send Stereo Switch` is on.
+- The global `MS Processor Switch` is gone: it only muted AN2 in two mixes.
+  The new switches, one per pair, replace it.
+
+### Fixed
+- `Phase Switch` on AN1 to AN4 only inverted the left side of the mixes, so
+  an input in the middle was out of phase with itself. Both sides are
+  inverted now, and the FX send too.
+
 ## 0.2.12 (2026-12-22)
 
 ### Added

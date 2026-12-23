@@ -463,18 +463,16 @@ struct snd_usb_babyface {
 					 * at write: mic packed coarse/fine,
 					 * instr 0.5 dB/step)
 					 */
-	bool phase[4];			/* polarity invert, AN1-4 (bf_sources 0-3);
-					 * xpoint[][0..3][0] stays the PLAIN
-					 * value, only the wire write is
-					 * negated, in the crosspoint write
-					 * path (bf_mono_cell).
+	/* The strips' settings: the crosspoint cache keeps the plain levels,
+	 * these are applied on the way to the wire (bf_xpoint_wire).
+	 */
+	bool phase[14][2];		/* polarity invert per channel; AN1-4
+					 * use [0]
 					 */
-	int trim[4];			/* Trim (T), dB (-65..+6), AN1-4;
-					 * one value per pair, so both
-					 * entries of a pair are kept equal;
-					 * scales the cached crosspoints on
-					 * the wire (bf_mono_cell).
-					 */
+	bool out_phase[6][2];		/* polarity invert of an output side */
+	bool ms[14];			/* MS processing; AN1/2 at 0, AN3/4 at 2 */
+	int trim[14];			/* Trim (T), dB (-65..+6) */
+	bool no_trim[6];		/* outputs whose mix ignores Trim */
 	bool split[6];			/* stereo split, playback pairs PB1-PB6
 					 * (bf_sources idx 8-13); a state for
 					 * the mixer applications only, it
@@ -485,18 +483,17 @@ struct snd_usb_babyface {
 					 * the BF_REF_LEVEL_* values
 					 * (0 = +4dBu, the default)
 					 */
-	struct snd_kcontrol *trim_kctl[4]; /* for snd_ctl_notify */
+	struct snd_kcontrol *trim_kctl[14]; /* for snd_ctl_notify */
 	bool loopback[6];
 	struct snd_kcontrol *loopback_kctl[6]; /* for snd_ctl_notify */
 	bool an12;			/* AN 1>2 copy */
 	bool linked;			/* AN1/2 input link */
-	bool ms_proc;			/* MS processor engaged */
 	bool clock_optical;		/* clock source: false = Internal (default) */
 	bool optical_spdif;		/* Optical Out: false = ADAT (default) */
 	bool eq_not_recorded;		/* EQ for Record off (default: on) */
 	bool meter_post_fx;		/* meters after EQ (default: before) */
 	bool host_fx;			/* FX return from the host (BF_ARM_HOST_FX) */
-	s8 xwidth[14];			/* stereo sources' width, -100..100 */
+	s8 xwidth[14];			/* width, -100..100; AN1/2 at 0, AN3/4 at 2 */
 	u16 fxs[14];			/* FX send per source, 0..0x1000 */
 	bool fxs_stereo[2];		/* AN1/2, AN3/4 sent left and right */
 	u16 fxr[6];			/* FX return per output, 0..0x4000 */
@@ -628,8 +625,6 @@ int babyface_create_trim(struct snd_usb_babyface *chip);
 int babyface_create_preamp(struct snd_usb_babyface *chip);
 int bf_preamp_state_write(struct snd_usb_babyface *chip);
 int bf_preamp_commit(struct snd_usb_babyface *chip);
-int bf_phase_apply(struct snd_usb_babyface *chip, int mic, bool invert);
-int bf_trim_apply(struct snd_usb_babyface *chip, int mic);
 int bf_gain_max_db(int mic);
 u8 bf_gain_raw(int mic, int db);
 int bf_loopback_write_map(struct snd_usb_babyface *chip, int out, bool on);
