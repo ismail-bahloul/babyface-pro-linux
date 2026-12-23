@@ -2009,6 +2009,33 @@ fader (cap_lowmap trigger analysis): the map written follows the
 selected output. No PH3/4 crosspoint (0x0068 family) writes appeared
 — TotalMix never re-emits the other outputs' crosspoints.
 
+### Strip settings: phase, MS, width, trim, "no trim" (TotalMix FX 2.10, 2026-12-23)
+
+usbmon while each setting was changed in TotalMix FX. None of them has a
+register: TotalMix works them out and writes crosspoint cells, in every mix
+where the source is up **and** in the FX bus block. Values below are cells of
+a strip at 0 dB; a cell is signed, two's complement.
+
+| Setting | Cells |
+|---|---|
+| Phase, mono input in the middle | both sides change sign: 0x16A0 / 0x16A0 -> 0xE95F / 0xE95F |
+| Phase L or R of a stereo strip | both cells of that channel change sign |
+| MS, first channel (mid) | 0x1000 left, 0x1000 right |
+| MS, second channel (side) | 0x1000 left, 0xF000 right |
+| MS with the width at 0.80 | the side becomes 0x0CCC / 0xF333, the mid does not move |
+| Width of a linked analog pair | the same cells as a stereo strip |
+| Phase L or R of an output | every source's cell on that side of the output's block changes sign, on top of the source's own phase; the FX return's cells do not |
+| Output "no trim" | nothing by itself; later trim moves skip that output |
+
+While an output is cued, Main's block carries the cued output's phase.
+The FX send moves with the trim. This replaces what the next section says of
+the MS processor (AN2 muted): it is what TotalMix FX 2.10 writes today.
+
+Checked on a Babyface Pro FS with the kernel driver, 2026-12-23: the cells
+are the ones above within one step, and a tone played into PB4 and read back
+through the ADAT7/8 loopback has the expected level and polarity for the
+source phase, the output phase, MS, trim and "no trim".
+
 ### Trim / MS / AN1>2 / Ref level — captured (cap_ctrl2.pcap, 2026-08-23)
 
 - **T/Trim (AN 1/2)**: dragging the trim knob writes the AN1

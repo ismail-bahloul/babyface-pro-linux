@@ -8,6 +8,7 @@
  *
  * laws: bf_fader_curve bf_fader_raw_to_db2 bf_fader_db2_to_raw
  *	 BF_FADER_DB2_INF bf_width_part bf_fxs_side
+ *	 bf_pair_cells
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -108,6 +109,45 @@ int main(void)
 	chk("width 1.00 is plain", bf_width_part(0x4000, 100), 0x4000);
 	chk("width 1.00 no cross", bf_width_part(0x4000, -100), 0);
 	chk("width 0 is mono", bf_width_part(0x2000, 0), 0x1000);
+	/* A pair's cells through width and MS, against the TotalMix FX
+	 * captures of 2026-12-23 (stereo playback at 0 dB).  TotalMix keeps
+	 * two more bits and cuts, hence one step either way at 0.80.
+	 */
+	{
+		static const struct {
+			const char *name;
+			int w;
+			bool ms;
+			int want[4];	/* a -> L, a -> R, b -> L, b -> R */
+		} t[] = {
+			{ "pair plain",    100, false, { 0x2000, 0, 0, 0x2000 } },
+			{ "pair 0.98",      98, false,
+			  { 0x1fae, 0x0052, 0x0052, 0x1fae } },
+			{ "pair 0.80",      80, false,
+			  { 0x1ccc, 0x0333, 0x0333, 0x1ccc } },
+			{ "pair swapped", -100, false, { 0, 0x2000, 0x2000, 0 } },
+			{ "pair MS",       100, true,
+			  { 0x1000, 0x1000, 0x1000, -0x1000 } },
+			{ "pair MS 0.80",   80, true,
+			  { 0x1000, 0x1000, 0x0ccc, -0x0ccd } },
+		};
+		static const u16 a[2] = { 0x2000, 0 }, b[2] = { 0, 0x2000 };
+		static const u16 ma[2] = { 0x16a0, 0x16a0 }, mb[2] = { 0, 0x100 };
+		s32 ca[2], cb[2];
+		size_t n;
+
+		for (n = 0; n < ARRAY_SIZE(t); n++) {
+			bf_pair_cells(a, b, t[n].w, t[n].ms, ca, cb);
+			chk(t[n].name, abs(ca[0] - t[n].want[0]) <= 1 &&
+			    abs(ca[1] - t[n].want[1]) <= 1 &&
+			    abs(cb[0] - t[n].want[2]) <= 1 &&
+			    abs(cb[1] - t[n].want[3]) <= 1, 1);
+		}
+		/* Two inputs that are not a pair: untouched. */
+		bf_pair_cells(ma, mb, 100, false, ca, cb);
+		chk("mono inputs untouched", ca[0] == 0x16a0 &&
+		    ca[1] == 0x16a0 && cb[0] == 0 && cb[1] == 0x100, 1);
+	}
 	/* The FX send of the analog inputs, as TotalMix FX writes it at 0 dB
 	 * (cap_an2.pcap: AN1/2 split, then linked). */
 	for (i = 0; i < 4; i++) {

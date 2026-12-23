@@ -396,7 +396,7 @@ int bf_state_apply_flags(struct snd_usb_babyface *chip)
 		return ret;
 
 	/* An engaged MS processor, Trim and phase invert come back with
-	 * babyface_restore_state()'s crosspoint loop (bf_mono_cell), and at
+	 * babyface_restore_state()'s crosspoint loop (bf_xpoint_wire), and at
 	 * probe all three are off: nothing is written behind the cache.
 	 */
 
