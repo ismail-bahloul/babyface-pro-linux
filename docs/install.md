@@ -28,6 +28,38 @@ sudo dkms install -m snd-usb-babyface-pro -v 0.2.13
 sudo modprobe snd-usb-babyface-pro
 ```
 
+Then install the [PipeWire settings](#pipewire-settings), which DKMS does not
+copy.
+
+## PipeWire settings
+
+`tools/wireplumber/51-rme-babyface-pro.conf` is a WirePlumber (0.5 or later)
+rule that names the ports after the card's channels, sets a 256-frame default
+latency and lists the sample rates the card runs. The AUR package installs it.
+Otherwise, copy it:
+
+```sh
+sudo install -Dm644 tools/wireplumber/51-rme-babyface-pro.conf \
+    /usr/share/wireplumber/wireplumber.conf.d/51-rme-babyface-pro.conf
+systemctl --user restart wireplumber
+```
+
+The port names need the card's *Pro Audio* profile, which exposes every
+channel:
+
+| ports | playback | capture |
+|---|---|---|
+| 1-4 | `AN1` `AN2` `PH3` `PH4` | `AN1` `AN2` `AN3` `AN4` |
+| 5-6 | `AS1` `AS2` | `AS1` `AS2` |
+| 7-12 | `ADAT3` to `ADAT8` | `ADAT3` to `ADAT8` |
+| 13-14 | `FX_L` `FX_R`: FX return, with `Host FX Switch` on | `FX_L` `FX_R`: FX send, with `Host FX Switch` on |
+
+The names are the card's playback channels: what reaches each output is set
+in the mixer.
+
+Your own rules go in `~/.config/wireplumber/wireplumber.conf.d/`. If you have
+an older copy there, usually `51-rme.conf`, it wins over this one: remove it.
+
 ## NixOS
 
 [babyface-pro-nix](https://codeberg.org/flosse/babyface-pro-nix) packages the

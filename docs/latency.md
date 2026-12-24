@@ -42,7 +42,9 @@ PIPEWIRE_LATENCY=64/48000 your-application
 
 In a DAW, set its buffer size. In TuxMix, *Device settings* has a *Buffer
 size* menu that does the same. Note that a WirePlumber rule pinning
-`api.alsa.period-size` keeps the card at that size whatever you ask.
+`api.alsa.period-size` keeps the card at that size whatever you ask. The rule
+shipped with the driver does not pin it, but older copies of it did: see
+[PipeWire settings](install.md#pipewire-settings).
 
 **2. Only to go below 32 frames,** use the module options. Put them in
 `/etc/modprobe.d/` (the file under `/usr/lib/modprobe.d/` is a commented
