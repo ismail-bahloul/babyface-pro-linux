@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.14 (2026-12-24)
 
 ### Added
 - WirePlumber rule, installed by the AUR package
@@ -12,6 +12,9 @@
   card runs, which until now needed a file copied by hand from TuxMix. A copy
   in `~/.config/wireplumber/wireplumber.conf.d/51-rme.conf` still wins over
   it: remove it to get the new settings.
+
+The kernel module is the same as in 0.2.13. The new settings apply once
+WirePlumber restarts: `systemctl --user restart wireplumber`, or log in again.
 
 ## 0.2.13 (2026-12-23)
 
