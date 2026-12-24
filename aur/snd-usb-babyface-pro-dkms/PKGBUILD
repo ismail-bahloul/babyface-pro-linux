@@ -11,7 +11,7 @@
 # tarball checksum below.
 
 pkgname=snd-usb-babyface-pro-dkms
-pkgver=0.2.13
+pkgver=0.2.14
 pkgrel=1
 pkgdesc="DKMS driver for the RME Babyface Pro FS (proprietary USB mode)"
 arch=('any')
@@ -44,12 +44,9 @@ package() {
     install -Dm644 tools/kernel/snd-usb-babyface-pro.conf \
         "${pkgdir}/usr/lib/modprobe.d/snd-usb-babyface-pro.conf"
 
-    # PipeWire port names, default latency and rates. The 0.2.13 source
-    # archive predates the file.
-    if [[ -f tools/wireplumber/51-rme-babyface-pro.conf ]]; then
-        install -Dm644 tools/wireplumber/51-rme-babyface-pro.conf \
-            "${pkgdir}/usr/share/wireplumber/wireplumber.conf.d/51-rme-babyface-pro.conf"
-    fi
+    # PipeWire port names, default latency and rates.
+    install -Dm644 tools/wireplumber/51-rme-babyface-pro.conf \
+        "${pkgdir}/usr/share/wireplumber/wireplumber.conf.d/51-rme-babyface-pro.conf"
 
     install -Dm644 LICENSE \
         "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
