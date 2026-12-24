@@ -44,6 +44,13 @@ package() {
     install -Dm644 tools/kernel/snd-usb-babyface-pro.conf \
         "${pkgdir}/usr/lib/modprobe.d/snd-usb-babyface-pro.conf"
 
+    # PipeWire port names, default latency and rates. The 0.2.13 source
+    # archive predates the file.
+    if [[ -f tools/wireplumber/51-rme-babyface-pro.conf ]]; then
+        install -Dm644 tools/wireplumber/51-rme-babyface-pro.conf \
+            "${pkgdir}/usr/share/wireplumber/wireplumber.conf.d/51-rme-babyface-pro.conf"
+    fi
+
     install -Dm644 LICENSE \
         "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
 }

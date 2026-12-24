@@ -1117,3 +1117,5 @@ scheduling still stop/start-loops intermittently, so
 Later the same day the rule gained `node.latency = "256/48000"`: the card
 now defaults to 256 frames (5.33 ms) and goes lower only when a client
 asks (measured: 128 -> 128, 64 -> 64, 4096 -> 256, 0 xrun).
+**Update 2026-12-24:** the rule now lives in this repository,
+`tools/wireplumber/51-rme-babyface-pro.conf`, and also names the ports.

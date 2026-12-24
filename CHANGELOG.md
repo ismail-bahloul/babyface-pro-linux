@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- WirePlumber rule, installed by the AUR package
+  (`tools/wireplumber/51-rme-babyface-pro.conf`). On the Pro Audio profile the
+  ports are named after the card's channels in qpwgraph, Helvum and JACK
+  applications: `playback_PH3` instead of `playback_AUX2`. A patchbay or a DAW
+  session that saved the old port names has to be connected again once.
+- The same rule sets the 256-frame default latency and the sample rates the
+  card runs, which until now needed a file copied by hand from TuxMix. A copy
+  in `~/.config/wireplumber/wireplumber.conf.d/51-rme.conf` still wins over
+  it: remove it to get the new settings.
+
 ## 0.2.13 (2026-12-23)
 
 ### Added
