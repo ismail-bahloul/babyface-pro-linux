@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.15 (2026-12-25)
 
 ### Fixed
 - The volume and mute of the ADAT outputs, and loading the module, no longer
