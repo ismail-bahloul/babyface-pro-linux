@@ -3686,6 +3686,20 @@ static void bf_panel_gain_wheel(struct snd_usb_babyface *chip, int delta)
 		return;
 	if (sel == 3) {
 		bf_panel_sel_hint(chip);
+		if (chip->panel_select_known)
+			return;
+		/* The unit moves the gain of the channel it has selected by
+		 * itself, without the host (measured: ten clicks raised the
+		 * noise floor of AN1 by 10 dB).  The driver does not know
+		 * which one, so it puts both back to what the controls show.
+		 */
+		for (i = 0; i < 2; i++) {
+			int mic = base + i;
+
+			bf_vendor_write(chip, BF_REQ_GAIN,
+					bf_gain_raw(mic, chip->gain[mic]),
+					BF_REG_GAIN + mic);
+		}
 		return;
 	}
 	mics[n++] = base + (sel == 1 ? 1 : 0);
