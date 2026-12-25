@@ -6,6 +6,11 @@
 - The volume and mute of the ADAT outputs, and loading the module, no longer
   write into the front panel's gain display registers. TotalMix sets these
   outputs through another register alone.
+- The gain wheel of the front panel no longer changes a mic gain behind the
+  mixer's back while the channel chosen with SELECT is not known, as after
+  plugging the unit in. The unit moved the gain by itself and the control kept
+  the old value; the gain now goes back to it. Set "Front Panel Selection" to
+  what the LEDs show to use the wheel.
 
 ## 0.2.14 (2026-12-24)
 
