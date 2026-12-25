@@ -440,21 +440,20 @@ bReq=0x12  wValue=<16-bit vol>  wIndex=0x03E0 + 2*out (L) / 0x03E1 + 2*out (R)
 | AN1/2   | 0x03E0/0x03E1 | 0x0004/0x0005 | ✓ cap_gain_solo |
 | PH3/4   | 0x03E2/0x03E3 | 0x0006/0x0007 | ✓ cap_topo_cal |
 | AS1/2   | 0x03E4/0x03E5 | 0x0008/0x0009 | ✓ cap_as_test |
-| ADAT3/4 | 0x03E6/0x03E7 | 0x000A/0x000B | confirmed (cross-checked 2026-08-28, see below) |
-| ADAT5/6 | 0x03E8/0x03E9 | 0x000C/0x000D | confirmed (cross-checked 2026-08-28, see below) |
-| ADAT7/8 | 0x03EA/0x03EB | 0x000E/0x000F | confirmed (cross-checked 2026-08-28, see below) |
+| ADAT3/4 | 0x03E6/0x03E7 | none | ✓ cap_sessionstart, cap_coldstart, cap_restore2 |
+| ADAT5/6 | 0x03E8/0x03E9 | none | ✓ same captures |
+| ADAT7/8 | 0x03EA/0x03EB | none | ✓ same captures |
 
-The three ADAT rows were originally "predicted (stride)" — extrapolated
-from the confirmed AN1/2 - AS1/2 rows, never independently captured.
-Cross-checked 2026-08-28 against the kernel driver's own addressing
-(`BF_REG_MASTER_16` = 0x03E0 + 2·out, `BF_REG_MASTER_8` = 0x0004 +
-2·out — hardware-verified 2026-08-24 per `mixer.c`, and re-confirmed
-live via `tuxmix-core`'s ALSA backend read/write round-trip on
-ADAT5/6 and ADAT7/8 the same day): out=3/4/5 land exactly on the
-predicted values above. Upgraded from predicted to confirmed on that
-basis — no new USB capture was taken, the confirmation is via the
-independently-implemented and hardware-verified kernel driver, not a
-second protocol-level capture.
+Corrected 2026-12-25: this table gave the ADAT outputs the 8-bit
+registers 0x000A-0x000F, extrapolated from the first three rows and then
+"confirmed" by the driver reading back its own cache. TotalMix never
+writes them for an output: at session start the ADAT outputs get the
+16-bit register alone, and the 0x1A writes stop at 0x0009. 0x000A-0x000D
+are the front panel's gain registers (0x000A + mic). Writing 0x00, 0x0A,
+0x14, 0x3B and 0xF3 to each of the four on the unit, with the panel left
+alone, did not move the noise floor of AN1-AN4 (AN1 at 35 dB: -92.7 dBFS
+throughout; its gain register 0x0000 set to 20 dB: -105.6 dBFS), so these
+writes changed no input gain there.
 
 - The 16-bit values run through the same scale as the crosspoint faders
   (the drag passed 0x0317 = -40 dB mid-ramp).
