@@ -112,6 +112,22 @@ static u16 bf_master_reg16(unsigned int step)
 	return bf_master_16bit((int)step - BF_MASTER_STEP_0DB);
 }
 
+/* The 8-bit pair of an output.  The ADAT outputs have none: their
+ * addresses would be the front panel's gain registers.
+ */
+static int bf_master_write8(struct snd_usb_babyface *chip, int out, u8 l, u8 r)
+{
+	int ret;
+
+	if (out >= BF_MASTER_8_OUTS)
+		return 0;
+	ret = bf_vendor_write(chip, BF_REQ_GAIN, l, BF_REG_MASTER_8 + 2 * out);
+	if (ret < 0)
+		return ret;
+	return bf_vendor_write(chip, BF_REQ_GAIN, r,
+			       BF_REG_MASTER_8 + 2 * out + 1);
+}
+
 /* The cold-init register clear zeroes the mixer registers TotalMix
  * re-uploads afterwards.  The kernel driver has no saved scene (no
  * readback for faders), so on a probe with no saved state it applies a
@@ -159,12 +175,7 @@ int babyface_write_default_mixer(struct snd_usb_babyface *chip)
 		u8 gain8 = analog ? BF_MASTER_MINUS20_8 : BF_MASTER_UNMUTE;
 		u16 gain16 = analog ? BF_MASTER_MINUS20_16 : BF_MASTER_0DB;
 
-		ret = bf_vendor_write(chip, BF_REQ_GAIN, gain8,
-				      BF_REG_MASTER_8 + 2 * out);
-		if (ret < 0)
-			return ret;
-		ret = bf_vendor_write(chip, BF_REQ_GAIN, gain8,
-				      BF_REG_MASTER_8 + 2 * out + 1);
+		ret = bf_master_write8(chip, out, gain8, gain8);
 		if (ret < 0)
 			return ret;
 		ret = bf_vendor_write(chip, BF_REQ_CROSSPOINT, gain16,
@@ -290,20 +301,16 @@ static u16 bf_out_reg16(bool muted, u16 dim, u16 step)
 	return bf_master_reg16(dim ? bf_dim_step(step, dim) : step);
 }
 
-/* The four master registers of one output, in TotalMix's order: the
- * 8-bit is the analog level, the 16-bit the digital one.
+/* The master registers of one output, in TotalMix's order: the 8-bit
+ * pair is the analog level, the 16-bit pair the digital one.
  */
 static int bf_master_write(struct snd_usb_babyface *chip, int out,
 			   bool muted, u16 dim, u16 l, u16 r)
 {
 	int ret;
 
-	ret = bf_vendor_write(chip, BF_REQ_GAIN, bf_out_reg8(muted, dim, l),
-			      BF_REG_MASTER_8 + 2 * out);
-	if (ret < 0)
-		return ret;
-	ret = bf_vendor_write(chip, BF_REQ_GAIN, bf_out_reg8(muted, dim, r),
-			      BF_REG_MASTER_8 + 2 * out + 1);
+	ret = bf_master_write8(chip, out, bf_out_reg8(muted, dim, l),
+			       bf_out_reg8(muted, dim, r));
 	if (ret < 0)
 		return ret;
 	ret = bf_vendor_write(chip, BF_REQ_CROSSPOINT,
@@ -2213,14 +2220,9 @@ int bf_dim_apply(struct snd_usb_babyface *chip, bool on)
 	chip->dim = on;
 	step_l = on ? chip->master[m][0] : chip->dim_saved[0];
 	step_r = on ? chip->master[m][1] : chip->dim_saved[1];
-	ret = bf_vendor_write(chip, BF_REQ_GAIN,
-			      bf_out_reg8(muted, on ? chip->dim_steps : 0, step_l),
-			      BF_REG_MASTER_8 + 2 * m);
-	if (ret < 0)
-		goto out;
-	ret = bf_vendor_write(chip, BF_REQ_GAIN,
-			      bf_out_reg8(muted, on ? chip->dim_steps : 0, step_r),
-			      BF_REG_MASTER_8 + 2 * m + 1);
+	ret = bf_master_write8(chip, m,
+			       bf_out_reg8(muted, on ? chip->dim_steps : 0, step_l),
+			       bf_out_reg8(muted, on ? chip->dim_steps : 0, step_r));
 	if (ret < 0)
 		goto out;
 	ret = bf_vendor_write(chip, BF_REQ_CROSSPOINT,
@@ -3404,10 +3406,7 @@ static void bf_panel_mix_wheel(struct snd_usb_babyface *chip, int delta)
  */
 static void bf_panel_remute(struct snd_usb_babyface *chip, int out)
 {
-	bf_vendor_write(chip, BF_REQ_GAIN, BF_MASTER_MUTE,
-			BF_REG_MASTER_8 + 2 * out);
-	bf_vendor_write(chip, BF_REQ_GAIN, BF_MASTER_MUTE,
-			BF_REG_MASTER_8 + 2 * out + 1);
+	bf_master_write8(chip, out, BF_MASTER_MUTE, BF_MASTER_MUTE);
 }
 
 /* Write an output's L/R masters (8-bit companions + 16-bit) and mirror
@@ -3420,10 +3419,8 @@ static void bf_panel_write_master(struct snd_usb_babyface *chip, int out,
 	bool muted = chip->muted[out];
 	u16 dim = (out == chip->main_out && chip->dim) ? chip->dim_steps : 0;
 
-	bf_vendor_write(chip, BF_REQ_GAIN, bf_out_reg8(muted, dim, l),
-			BF_REG_MASTER_8 + 2 * out);
-	bf_vendor_write(chip, BF_REQ_GAIN, bf_out_reg8(muted, dim, r),
-			BF_REG_MASTER_8 + 2 * out + 1);
+	bf_master_write8(chip, out, bf_out_reg8(muted, dim, l),
+			 bf_out_reg8(muted, dim, r));
 	bf_vendor_write(chip, BF_REQ_CROSSPOINT, bf_out_reg16(muted, dim, l),
 			BF_REG_MASTER_16 + 2 * out);
 	bf_vendor_write(chip, BF_REQ_CROSSPOINT, bf_out_reg16(muted, dim, r),

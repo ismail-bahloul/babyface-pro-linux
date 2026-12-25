@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- The volume and mute of the ADAT outputs, and loading the module, no longer
+  write into the front panel's gain display registers. TotalMix sets these
+  outputs through another register alone.
+
 ## 0.2.14 (2026-12-24)
 
 ### Added

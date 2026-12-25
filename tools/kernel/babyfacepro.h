@@ -199,7 +199,12 @@
 
 /* Register addresses (masters + crosspoint matrix). */
 #define BF_REG_MASTER_16		0x03e0	/* + 2*out (bReq 0x12) */
-#define BF_REG_MASTER_8			0x0004	/* + 2*out (bReq 0x1a) */
+/* + 2*out (bReq 0x1a), for AN1/2, PH3/4 and AS1/2 only: the next
+ * addresses are BF_REG_PANEL_GAIN.  TotalMix writes the three ADAT
+ * outputs through the 16-bit register alone (cap_sessionstart.pcap).
+ */
+#define BF_REG_MASTER_8			0x0004
+#define BF_MASTER_8_OUTS		3
 /* The crosspoint map, one block per output pair, in the canonical order
  * (AN1/2, PH3/4, AS1/2, ADAT3/4, ADAT5/6, ADAT7/8), then the FX send bus:
  *
