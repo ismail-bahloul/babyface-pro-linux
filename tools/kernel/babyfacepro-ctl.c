@@ -398,11 +398,6 @@ static int bf_master_put(struct snd_kcontrol *kctl,
 	chip->master[out][0] = l;
 	chip->master[out][1] = r;
 	bf_panel_master_set(chip, out);
-	/* A Main change while DIM is engaged re-bases the restore point. */
-	if (chip->dim && out == chip->main_out) {
-		chip->dim_saved[0] = l;
-		chip->dim_saved[1] = r;
-	}
 	return 1;
 }
 
@@ -692,6 +687,15 @@ int bf_xpoint_write(struct snd_usb_babyface *chip, int out, int src,
 	return bf_xpoint_wire(chip, main, out, src, l, r);
 }
 
+/* A slot's cached level, on the wire again after a write of a new one
+ * failed half way.
+ */
+static int bf_xpoint_replay(struct snd_usb_babyface *chip, int out, int src)
+{
+	return bf_xpoint_write(chip, out, src, chip->xpoint[out][src][0],
+			       chip->xpoint[out][src][1]);
+}
+
 static int bf_xpoint_info(struct snd_kcontrol *kctl,
 			  struct snd_ctl_elem_info *uinfo)
 {
@@ -743,8 +747,13 @@ static int bf_xpoint_put(struct snd_kcontrol *kctl,
 		return 0;
 
 	ret = bf_xpoint_write(chip, out, src, l, r);
-	if (ret < 0)
+	if (ret < 0) {
+		/* One side may hold the new level: put the cached one back,
+		 * see bf_master_put().
+		 */
+		bf_xpoint_replay(chip, out, src);
 		return ret;
+	}
 
 	chip->xpoint[out][src][0] = l;
 	chip->xpoint[out][src][1] = r;
@@ -1435,10 +1444,12 @@ static int bf_phantom_put(struct snd_kcontrol *kctl,
 	chip->preamp = on ? (chip->preamp | bit) : (chip->preamp & ~bit);
 	ret = bf_preamp_state_write(chip);
 	if (ret < 0) {
-		/* Do not leave the cache claiming a state the device
-		 * never took.
+		/* The state may have landed and only its commit failed: put
+		 * the old one back on the wire as well, or 48V could stay on
+		 * while the control reads off.
 		 */
 		chip->preamp = old;
+		bf_preamp_state_write(chip);
 		return ret;
 	}
 	return on != cur;
@@ -1502,6 +1513,7 @@ static int bf_reflevel_put(struct snd_kcontrol *kctl,
 	if (ret < 0) {
 		chip->preamp = old_preamp;
 		memcpy(chip->ref_level, old_ref_level, sizeof(old_ref_level));
+		bf_preamp_state_write(chip);
 		return ret;
 	}
 	return 1;
@@ -1598,8 +1610,12 @@ static int bf_gain_put(struct snd_kcontrol *kctl,
 
 	ret = bf_vendor_write(chip, BF_REQ_GAIN, (u16)raw,
 			      BF_REG_GAIN + mic);
-	if (ret < 0)
+	if (ret < 0) {
+		bf_vendor_write(chip, BF_REQ_GAIN,
+				bf_gain_raw(mic, chip->gain[mic]),
+				BF_REG_GAIN + mic);
 		return ret;
+	}
 	chip->gain[mic] = db;
 	return 1;
 }
@@ -1736,8 +1752,13 @@ static int bf_pitch_put(struct snd_kcontrol *kctl,
 	 * keepalive that commits it.
 	 */
 	ret = bf_pitch_write(chip, p);
-	if (ret < 0)
+	if (ret < 0) {
+		/* The device applies the banks it holds at the next settings
+		 * write, whatever that is for: do not leave new ones there.
+		 */
+		bf_pitch_write(chip, chip->pitch);
 		return ret;
+	}
 	chip->pitch = p;
 	return 1;
 }
@@ -1793,8 +1814,11 @@ static int bf_loopback_put(struct snd_kcontrol *kctl,
 			if (chip->loopback[i])
 				prev = i;
 		ret = bf_loopback_write_map(chip, out, on);
-		if (ret < 0)
+		if (ret < 0) {
+			/* Back to the old map, as far as it goes. */
+			bf_loopback_write_map(chip, prev, prev >= 0);
 			return ret;
+		}
 		/* Single-active model (TotalMix writes one pair at 0x0001,
 		 * the rest 0x0000): toggling one output clears the others.
 		 * The cleared one did not get its own put(), so tell user
@@ -1812,6 +1836,21 @@ static int bf_loopback_put(struct snd_kcontrol *kctl,
 	return ret;
 }
 
+/* The AN1/2 link and the AN 1>2 copy share one word, sent with wIndex
+ * 0x1000 for either of them, as TotalMix does.
+ */
+int bf_routing_write(struct snd_usb_babyface *chip, bool linked, bool an12)
+{
+	int ret;
+
+	ret = bf_vendor_write(chip, BF_REQ_PREAMP,
+			      (linked ? 0x0400 : 0x0000) |
+			      (an12 ? 0x1000 : 0x0000), 0x1000);
+	if (ret < 0)
+		return ret;
+	return bf_preamp_commit(chip);
+}
+
 static int bf_an12_get(struct snd_kcontrol *kctl,
 		       struct snd_ctl_elem_value *ucontrol)
 {
@@ -1827,21 +1866,18 @@ static int bf_an12_put(struct snd_kcontrol *kctl,
 {
 	struct snd_usb_babyface *chip = snd_kcontrol_chip(kctl);
 	bool an12 = ucontrol->value.integer.value[0];
-	u16 v;
-	int ret = 0;
+	int ret;
 
 	guard(mutex)(&chip->mutex);
 	if (chip->shutdown)
 		return -ENODEV;
 	if (an12 == chip->an12)
 		return 0;
-	v = (chip->linked ? 0x0400 : 0x0000) | (an12 ? 0x1000 : 0x0000);
-	ret = bf_vendor_write(chip, BF_REQ_PREAMP, v, 0x1000);
-	if (ret < 0)
+	ret = bf_routing_write(chip, chip->linked, an12);
+	if (ret < 0) {
+		bf_routing_write(chip, chip->linked, chip->an12);
 		return ret;
-	ret = bf_preamp_commit(chip);
-	if (ret < 0)
-		return ret;
+	}
 	chip->an12 = an12;
 	return 1;
 }
@@ -1895,6 +1931,7 @@ static int bf_clock_put(struct snd_kcontrol *kctl,
 	ret = bf_settings_write(chip);
 	if (ret < 0) {
 		chip->clock_optical = !optical;
+		bf_settings_write(chip);
 		return ret;
 	}
 	return 1;
@@ -2019,6 +2056,7 @@ static int bf_optical_put(struct snd_kcontrol *kctl,
 	ret = bf_settings_write(chip);
 	if (ret < 0) {
 		chip->optical_spdif = !spdif;
+		bf_settings_write(chip);
 		return ret;
 	}
 	return 1;
@@ -2068,6 +2106,7 @@ static int bf_host_fx_put(struct snd_kcontrol *kctl,
 	ret = bf_host_fx_write(chip);
 	if (ret < 0) {
 		chip->host_fx = !on;
+		bf_host_fx_write(chip);
 		return ret;
 	}
 	return 1;
@@ -2103,6 +2142,7 @@ static int bf_eq_record_put(struct snd_kcontrol *kctl,
 	ret = bf_settings_write(chip);
 	if (ret < 0) {
 		chip->eq_not_recorded = !not_recorded;
+		bf_settings_write(chip);
 		return ret;
 	}
 	return 1;
@@ -2144,6 +2184,7 @@ static int bf_meter_post_fx_put(struct snd_kcontrol *kctl,
 	ret = bf_meter_post_fx_write(chip);
 	if (ret < 0) {
 		chip->meter_post_fx = !on;
+		bf_meter_post_fx_write(chip);
 		return ret;
 	}
 	return 1;
@@ -2164,27 +2205,24 @@ static int bf_link_put(struct snd_kcontrol *kctl,
 {
 	struct snd_usb_babyface *chip = snd_kcontrol_chip(kctl);
 	bool linked = ucontrol->value.integer.value[0];
-	u16 v;
-	int ret = 0;
+	int ret;
 
 	guard(mutex)(&chip->mutex);
 	if (chip->shutdown)
 		return -ENODEV;
 	if (linked == chip->linked)
 		return 0;
-	v = (linked ? 0x0400 : 0x0000) | (chip->an12 ? 0x1000 : 0x0000);
-	ret = bf_vendor_write(chip, BF_REQ_PREAMP, v, 0x1000);
-	if (ret < 0)
+	ret = bf_routing_write(chip, linked, chip->an12);
+	if (ret < 0) {
+		bf_routing_write(chip, chip->linked, chip->an12);
 		return ret;
-	ret = bf_preamp_commit(chip);
-	if (ret < 0)
-		return ret;
+	}
 	chip->linked = linked;
 	return 1;
 }
 
 /* DIM: 20 dB off the Main master (both registers, see bf_dim_step()),
- * plus the 0x17 wIdx=0x2000 flag; release restores the pre-DIM master.
+ * then the 0x17 wIdx=0x2000 flag; release writes the plain master.
  * The master cache keeps the real volume.  TotalMix dims whichever
  * output its Main Out names (Phones out of the box, see "Main Out").
  * Measured with usbmon (2026-12-04): the flag is set (wVal 0x2000) only
@@ -2201,48 +2239,19 @@ static int bf_dim_get(struct snd_kcontrol *kctl,
 	return 0;
 }
 
-/* Apply DIM on the wire.  chip->mutex must be held by the caller, the
- * "Dim Switch" put.
- */
+/* DIM's registers.  The caller holds chip->mutex. */
 int bf_dim_apply(struct snd_usb_babyface *chip, bool on)
 {
-	bool old = chip->dim;
 	int m = chip->main_out;
-	bool muted = chip->muted[m];
-	u16 step_l, step_r;
 	int ret;
 
 	lockdep_assert_held(&chip->mutex);
-	if (on) {
-		chip->dim_saved[0] = chip->master[m][0];
-		chip->dim_saved[1] = chip->master[m][1];
-	}
-	chip->dim = on;
-	step_l = on ? chip->master[m][0] : chip->dim_saved[0];
-	step_r = on ? chip->master[m][1] : chip->dim_saved[1];
-	ret = bf_master_write8(chip, m,
-			       bf_out_reg8(muted, on ? chip->dim_steps : 0, step_l),
-			       bf_out_reg8(muted, on ? chip->dim_steps : 0, step_r));
+	ret = bf_master_write(chip, m, chip->muted[m], on ? chip->dim_steps : 0,
+			      chip->master[m][0], chip->master[m][1]);
 	if (ret < 0)
-		goto out;
-	ret = bf_vendor_write(chip, BF_REQ_CROSSPOINT,
-			      bf_out_reg16(muted, on ? chip->dim_steps : 0, step_l),
-			      BF_REG_MASTER_16 + 2 * m);
-	if (ret < 0)
-		goto out;
-	ret = bf_vendor_write(chip, BF_REQ_CROSSPOINT,
-			      bf_out_reg16(muted, on ? chip->dim_steps : 0, step_r),
-			      BF_REG_MASTER_16 + 2 * m + 1);
-	if (ret < 0)
-		goto out;
-	ret = bf_vendor_write(chip, BF_REQ_PREAMP,
-			      on && m == BF_OUT_MAIN ? 0x2000 : 0x0000, 0x2000);
-	if (ret < 0)
-		goto out;
-	return 0;
-out:
-	chip->dim = old;
-	return ret;
+		return ret;
+	return bf_vendor_write(chip, BF_REQ_PREAMP,
+			       on && m == BF_OUT_MAIN ? 0x2000 : 0x0000, 0x2000);
 }
 
 static int bf_dim_put(struct snd_kcontrol *kctl,
@@ -2258,9 +2267,12 @@ static int bf_dim_put(struct snd_kcontrol *kctl,
 	if (on == chip->dim)
 		return 0;
 	ret = bf_dim_apply(chip, on);
-	if (ret == 0)
-		ret = 1;
-	return ret;
+	if (ret < 0) {
+		bf_dim_apply(chip, chip->dim);
+		return ret;
+	}
+	chip->dim = on;
+	return 1;
 }
 
 /* Dim Level: how much DIM takes off, in dB (TotalMix FX's Mixer Settings,
@@ -2310,6 +2322,7 @@ static int bf_dim_level_put(struct snd_kcontrol *kctl,
 		ret = bf_dim_apply(chip, true);
 		if (ret < 0) {
 			chip->dim_steps = old;
+			bf_dim_apply(chip, true);
 			return ret;
 		}
 	}
@@ -2522,8 +2535,10 @@ static int bf_fx_send_put(struct snd_kcontrol *kctl,
 	if (v == chip->fxs[0])
 		return 0;
 	ret = bf_fxs_write(chip, 0, v);
-	if (ret < 0)
+	if (ret < 0) {
+		bf_fxs_write(chip, 0, chip->fxs[0]);
 		return ret;
+	}
 	chip->fxs[0] = v;
 	return 1;
 }
@@ -2574,8 +2589,10 @@ static int bf_fxs_put(struct snd_kcontrol *kctl,
 	if (nv == chip->fxs[src])
 		return 0;
 	ret = bf_fxs_write(chip, src, nv);
-	if (ret < 0)
+	if (ret < 0) {
+		bf_fxs_write(chip, src, chip->fxs[src]);
 		return ret;
+	}
 	chip->fxs[src] = nv;
 	return 1;
 }
@@ -2707,8 +2724,10 @@ static int bf_main_move(struct snd_usb_babyface *chip, u8 to)
 
 	if (dim) {
 		ret = bf_dim_apply(chip, false);
-		if (ret < 0)
+		if (ret < 0) {
+			bf_dim_apply(chip, true);
 			return ret;
+		}
 	}
 	if (block) {
 		chip->main_mono = false;
@@ -2732,14 +2751,22 @@ static int bf_main_move(struct snd_usb_babyface *chip, u8 to)
 	}
 	return 0;
 undo:
-	/* Back to the old Main, on the wire too as far as it goes. */
+	/* Back to the old Main, on the wire too as far as it goes: the new
+	 * pair may hold DIM, the cued submix or the mono sum already.
+	 */
 	chip->main_out = from;
 	chip->cue = cue;
 	chip->main_mono = mono;
-	if (block)
+	if (block) {
+		bf_mix_write(chip, to);
+		bf_fxr_write(chip, to, chip->fxr[to]);
 		bf_main_block_write(chip);
-	if (dim && !chip->dim)
+	}
+	if (dim) {
+		bf_master_write(chip, to, chip->muted[to], 0,
+				chip->master[to][0], chip->master[to][1]);
 		bf_dim_apply(chip, true);
+	}
 	return ret;
 }
 
@@ -2807,8 +2834,10 @@ static int bf_fxr_put(struct snd_kcontrol *kctl,
 	if (nv == chip->fxr[out])
 		return 0;
 	ret = bf_fxr_write(chip, out, nv);
-	if (ret < 0)
+	if (ret < 0) {
+		bf_fxr_write(chip, out, chip->fxr[out]);
 		return ret;
+	}
 	chip->fxr[out] = nv;
 	return 1;
 }
@@ -3260,14 +3289,14 @@ static void bf_panel_sel_load(struct snd_usb_babyface *chip)
 	WRITE_ONCE(chip->panel_select, sel >= 0 ? sel : 3);
 }
 
-/* SET and the wheel have nothing to act on while the selection is not
+/* SET and the wheel have no channel to act on while the selection is not
  * known: say so once, since the cause is not visible from the unit.
  */
 static void bf_panel_sel_hint(struct snd_usb_babyface *chip)
 {
 	if (!chip->panel_select_known)
 		dev_info_once(&chip->dev->dev,
-			      "front panel: the SELECT channel selection is not known (the unit keeps it, and the driver cannot read it), so SET and the wheel do nothing; press SELECT to see it, then set the \"Front Panel Selection\" control of the IN pair shown (index 0 = Ch 1/2) to match\n");
+			      "front panel: the SELECT channel selection is not known (the unit keeps it, and the driver cannot read it), so SET does nothing and the wheel changes nothing; press SELECT to see it, then set the \"Front Panel Selection\" control of the IN pair shown (index 0 = Ch 1/2) to match\n");
 }
 
 /* Canonical output pair of the OUT selection (enum 1 = Ch 1/2,
@@ -3291,8 +3320,9 @@ static int bf_panel_out_pair(struct snd_usb_babyface *chip)
 }
 
 /* Seed the MIX level from the reference crosspoint of the current
- * IN/SELECT selection.  Called when MIX
- * is engaged and whenever SELECT moves while it is on.
+ * IN/SELECT selection.  Called when MIX is engaged, whenever SELECT moves
+ * while it is on, and by the wheel when something else has set that
+ * crosspoint since.
  */
 static void bf_panel_mix_seed(struct snd_usb_babyface *chip)
 {
@@ -3303,6 +3333,7 @@ static void bf_panel_mix_seed(struct snd_usb_babyface *chip)
 	u16 raw = chip->xpoint[out][ref][0];
 	int db2;
 
+	chip->panel_mix_last = raw;
 	/* The curve is the mono one: bring a stereo level onto it. */
 	if (ref >= BF_SRC_STEREO)
 		raw = bf_xpoint_stereo_to_mono(raw);
@@ -3362,11 +3393,19 @@ static void bf_panel_mix_wheel(struct snd_usb_babyface *chip, int delta)
 	 * write in between would re-seed the level for another channel.
 	 */
 	guard(mutex)(&chip->mutex);
+	if (chip->shutdown)
+		return;
 	n = bf_panel_mix_targets(chip, targets);
 	if (!n) {
 		bf_panel_sel_hint(chip);
 		return;
 	}
+	/* targets[0] is the crosspoint the level was seeded from.  If a
+	 * mixer application has moved it since the last click, go on from
+	 * where it is now instead of jumping back.
+	 */
+	if (chip->xpoint[out][targets[0]][0] != chip->panel_mix_last)
+		bf_panel_mix_seed(chip);
 
 	db2 = clamp(chip->panel_mix_db2 + delta, BF_FADER_DB2_INF, 12);
 	chip->panel_mix_db2 = db2;
@@ -3375,9 +3414,14 @@ static void bf_panel_mix_wheel(struct snd_usb_babyface *chip, int delta)
 		u16 v = targets[i] >= BF_SRC_STEREO ?
 			bf_xpoint_mono_to_stereo(raw) : raw;
 
-		bf_xpoint_write(chip, out, targets[i], v, v);
+		if (bf_xpoint_write(chip, out, targets[i], v, v) < 0) {
+			bf_xpoint_replay(chip, out, targets[i]);
+			continue;
+		}
 		chip->xpoint[out][targets[i]][0] = v;
 		chip->xpoint[out][targets[i]][1] = v;
+		if (i == 0)
+			chip->panel_mix_last = v;
 		bf_panel_notify_kctl(chip, chip->xpoint_kctl[out][targets[i]]);
 		/* MIX-mode VU display shadow (0x1A 0x000A+mic): TotalMix
 		 * mirrors the monitoring level into the panel display family
@@ -3409,9 +3453,8 @@ static void bf_panel_remute(struct snd_usb_babyface *chip, int out)
 	bf_master_write8(chip, out, BF_MASTER_MUTE, BF_MASTER_MUTE);
 }
 
-/* Write an output's L/R masters (8-bit companions + 16-bit) and mirror
- * into the cache - used by the balance wheel on an unmuted output.
- * Caller holds the mutex.
+/* Write an output's L/R masters and mirror them into the cache - used by
+ * the balance wheel on an unmuted output.  Caller holds the mutex.
  */
 static void bf_panel_write_master(struct snd_usb_babyface *chip, int out,
 				  u16 l, u16 r)
@@ -3419,20 +3462,14 @@ static void bf_panel_write_master(struct snd_usb_babyface *chip, int out,
 	bool muted = chip->muted[out];
 	u16 dim = (out == chip->main_out && chip->dim) ? chip->dim_steps : 0;
 
-	bf_master_write8(chip, out, bf_out_reg8(muted, dim, l),
-			 bf_out_reg8(muted, dim, r));
-	bf_vendor_write(chip, BF_REQ_CROSSPOINT, bf_out_reg16(muted, dim, l),
-			BF_REG_MASTER_16 + 2 * out);
-	bf_vendor_write(chip, BF_REQ_CROSSPOINT, bf_out_reg16(muted, dim, r),
-			BF_REG_MASTER_16 + 2 * out + 1);
+	if (bf_master_write(chip, out, muted, dim, l, r) < 0) {
+		bf_master_write(chip, out, muted, dim, chip->master[out][0],
+				chip->master[out][1]);
+		return;
+	}
 	chip->master[out][0] = l;
 	chip->master[out][1] = r;
 	bf_panel_master_set(chip, out);
-	/* A Main change while DIM is engaged re-bases the restore. */
-	if (chip->dim && out == chip->main_out) {
-		chip->dim_saved[0] = l;
-		chip->dim_saved[1] = r;
-	}
 	if (chip->master_kctl[out])
 		snd_ctl_notify(chip->card, SNDRV_CTL_EVENT_MASK_VALUE,
 			       &chip->master_kctl[out]->id);
@@ -3464,17 +3501,15 @@ static void bf_panel_out_wheel_write(struct snd_usb_babyface *chip, int out,
 	bool muted = chip->muted[out];
 	u16 dim = (out == chip->main_out && chip->dim) ? chip->dim_steps : 0;
 
+	/* A failed write changes nothing here: the firmware has moved the
+	 * level already, and the cache follows it.
+	 */
 	bf_vendor_write(chip, BF_REQ_CROSSPOINT, bf_out_reg16(muted, dim, l),
 			BF_REG_MASTER_16 + 2 * out);
 	bf_vendor_write(chip, BF_REQ_CROSSPOINT, bf_out_reg16(muted, dim, r),
 			BF_REG_MASTER_16 + 2 * out + 1);
 	chip->master[out][0] = l;
 	chip->master[out][1] = r;
-	/* A Main change while DIM is engaged re-bases the restore. */
-	if (chip->dim && out == chip->main_out) {
-		chip->dim_saved[0] = l;
-		chip->dim_saved[1] = r;
-	}
 	if (chip->master_kctl[out])
 		snd_ctl_notify(chip->card, SNDRV_CTL_EVENT_MASK_VALUE,
 			       &chip->master_kctl[out]->id);
@@ -3570,6 +3605,57 @@ static void bf_out_wheel_click(int db[2], int step)
 	db[1] += shift;
 }
 
+/* Write the wheel's level to the 8-bit (and 16-bit) master, as TotalMix
+ * does at the end of a gesture.  The level already follows the firmware's
+ * step rule, so this normally changes nothing audible.  It fixes the rare
+ * click whose speed the driver guessed wrong: one zone step per such
+ * click, smoothed by the firmware.  A side below -64 dB, where the 8-bit
+ * codes the device takes are unknown, is left alone, and so is an output
+ * whose master a mixer application has set since (that write already set
+ * the device).  Caller holds the mutex.
+ */
+static void bf_panel_out_settle(struct snd_usb_babyface *chip)
+{
+	int out = chip->panel_out_wheel_out;
+	u16 dim = (out == chip->main_out && chip->dim) ? chip->dim_steps : 0;
+	int ch;
+
+	if (!chip->panel_out_resync)
+		return;
+	chip->panel_out_resync = false;
+	if (chip->shutdown || chip->muted[out] ||
+	    chip->master[out][0] != chip->panel_master_last[out][0] ||
+	    chip->master[out][1] != chip->panel_master_last[out][1])
+		return;
+	for (ch = 0; ch < 2; ch++) {
+		u16 step = chip->master[out][ch];
+
+		/* The level on the wire: lower by DIM's cut. */
+		if (chip->panel_out_hdb[out][ch] - dim <
+		    BF_OUT_WHEEL_8BIT_MIN)
+			continue;
+		if (out < BF_MASTER_8_OUTS)
+			bf_vendor_write(chip, BF_REQ_GAIN,
+					bf_out_reg8(false, dim, step),
+					BF_REG_MASTER_8 + 2 * out + ch);
+		bf_vendor_write(chip, BF_REQ_CROSSPOINT,
+				bf_out_reg16(false, dim, step),
+				BF_REG_MASTER_16 + 2 * out + ch);
+	}
+}
+
+/* The same once the wheel has rested, from every poll. */
+static void bf_panel_out_resync(struct snd_usb_babyface *chip)
+{
+	if (!chip->panel_out_resync ||
+	    ktime_ms_delta(ktime_get(), chip->panel_out_wheel_t) <
+	    BF_OUT_WHEEL_RESYNC_MS)
+		return;
+
+	guard(mutex)(&chip->mutex);
+	bf_panel_out_settle(chip);
+}
+
 static void bf_panel_out_wheel(struct snd_usb_babyface *chip, int delta)
 {
 	int out = bf_panel_out_pair(chip);
@@ -3593,6 +3679,11 @@ static void bf_panel_out_wheel(struct snd_usb_babyface *chip, int delta)
 				ktime_divns(ktime_sub(now, chip->panel_poll_t), 2));
 
 	guard(mutex)(&chip->mutex);
+	if (chip->shutdown)
+		return;
+	/* Turned another output just before: finish that one first. */
+	if (out != chip->panel_out_wheel_out)
+		bf_panel_out_settle(chip);
 	if (chip->muted[out]) {
 		bf_panel_remute(chip, out);
 		return;
@@ -3626,43 +3717,6 @@ static void bf_panel_out_wheel(struct snd_usb_babyface *chip, int delta)
 	chip->panel_out_resync = true;
 }
 
-/* Once the wheel has rested, write the wheel's level to the 8-bit (and
- * 16-bit) master, as TotalMix does at the end of a gesture.  The level
- * already follows the firmware's step rule, so this normally changes
- * nothing audible.  It fixes the rare click whose speed the driver
- * guessed wrong: one zone step per such click, smoothed by the
- * firmware.  Nothing is written below -64 dB, where the 8-bit codes the
- * device takes are unknown, nor after a mixer application has set the
- * master since (that write already set the device).
- */
-static void bf_panel_out_resync(struct snd_usb_babyface *chip)
-{
-	int out, ch;
-	int db[2];
-	u16 dim;
-
-	if (!chip->panel_out_resync ||
-	    ktime_ms_delta(ktime_get(), chip->panel_out_wheel_t) <
-	    BF_OUT_WHEEL_RESYNC_MS)
-		return;
-
-	guard(mutex)(&chip->mutex);
-	chip->panel_out_resync = false;
-	out = chip->panel_out_wheel_out;
-	dim = (out == chip->main_out && chip->dim) ? chip->dim_steps : 0;
-	for (ch = 0; ch < 2; ch++) {
-		if (chip->master[out][ch] != chip->panel_master_last[out][ch])
-			return;
-		/* The level on the wire: lower by DIM's cut. */
-		db[ch] = chip->panel_out_hdb[out][ch] - dim;
-		if (db[ch] < BF_OUT_WHEEL_8BIT_MIN)
-			return;
-	}
-	if (!chip->muted[out])
-		bf_master_write(chip, out, false, dim, chip->master[out][0],
-				chip->master[out][1]);
-}
-
 /* IN-mode wheel: the gain of the SELECT-chosen channel(s) of the
  * IN-selected pair, +/-1 dB per click (manual sec. 5.1: SELECT steps
  * left/right/both, then the wheel changes the gain).  Writes the PANEL
@@ -3682,7 +3736,7 @@ static void bf_panel_gain_wheel(struct snd_usb_babyface *chip, int delta)
 	in = READ_ONCE(chip->panel_in);
 	sel = READ_ONCE(chip->panel_select);
 	base = in == 2 ? 2 : 0;
-	if (in == 3)
+	if (in == 3 || chip->shutdown)
 		return;
 	if (sel == 3) {
 		bf_panel_sel_hint(chip);
@@ -3712,7 +3766,9 @@ static void bf_panel_gain_wheel(struct snd_usb_babyface *chip, int delta)
 				0, bf_gain_max_db(mic));
 		u8 raw = bf_gain_raw(mic, db);
 
-		bf_vendor_write(chip, BF_REQ_GAIN, raw, BF_REG_PANEL_GAIN + mic);
+		if (bf_vendor_write(chip, BF_REQ_GAIN, raw,
+				    BF_REG_PANEL_GAIN + mic) < 0)
+			continue;
 		if (db != chip->gain[mic]) {
 			chip->gain[mic] = db;
 			bf_panel_notify_kctl(chip, chip->gain_kctl[mic]);
@@ -3736,6 +3792,8 @@ static void bf_panel_balance_wheel(struct snd_usb_babyface *chip, int delta)
 	int db[2], ch, i, louder, bal, lim;
 
 	guard(mutex)(&chip->mutex);
+	if (chip->shutdown)
+		return;
 	if (chip->muted[out]) {
 		bf_panel_remute(chip, out);
 		return;
@@ -3783,7 +3841,8 @@ static void bf_panel_set_phantom(struct snd_usb_babyface *chip)
 
 	guard(mutex)(&chip->mutex);
 	sel = READ_ONCE(chip->panel_select);
-	if (READ_ONCE(chip->panel_mix) || READ_ONCE(chip->panel_in) != 1)
+	if (chip->shutdown || READ_ONCE(chip->panel_mix) ||
+	    READ_ONCE(chip->panel_in) != 1)
 		return;
 	if (sel == 3) {
 		bf_panel_sel_hint(chip);
@@ -3807,8 +3866,11 @@ static void bf_panel_set_phantom(struct snd_usb_babyface *chip)
 	} else {
 		chip->preamp ^= bits;
 	}
-	if (bf_preamp_state_write(chip) < 0)
+	if (bf_preamp_state_write(chip) < 0) {
+		/* As in bf_phantom_put(). */
 		chip->preamp = old;
+		bf_preamp_state_write(chip);
+	}
 	if ((chip->preamp ^ old) & BF_PREAMP_48V_MIC1)
 		bf_panel_notify_kctl(chip, chip->phantom_kctl[0]);
 	if ((chip->preamp ^ old) & BF_PREAMP_48V_MIC2)
@@ -3890,7 +3952,8 @@ static int bf_panel_in_pos(u8 b2)
 	return bf_panel_in_decode((b2 >> BF_PANEL_IN_SHIFT) & 0x7);
 }
 
-static void bf_panel_tick(struct snd_usb_babyface *chip)
+/* One poll.  Returns false when the device did not answer. */
+static bool bf_panel_tick(struct snd_usb_babyface *chip)
 {
 	u8 st[4];
 	int delta, in, out;
@@ -3900,7 +3963,7 @@ static void bf_panel_tick(struct snd_usb_babyface *chip)
 	bool mix_flash, fader_now;
 
 	if (bf_vendor_read(chip, BF_REQ_PREAMP, BF_REG_PANEL_READ, st) < 0)
-		return;	/* device gone / busy - retry next tick */
+		return false;
 
 	if (!chip->panel_seen) {
 		chip->panel_seen = true;
@@ -3933,7 +3996,7 @@ static void bf_panel_tick(struct snd_usb_babyface *chip)
 		bf_panel_notify(chip, BF_PANEL_KCTL_OUT);
 		bf_panel_notify(chip, BF_PANEL_KCTL_MIX);
 		bf_panel_notify(chip, BF_PANEL_KCTL_DIM);
-		return;
+		return true;
 	}
 
 	/* Button flash (byte3 over the 0x40 idle base).  Notify on the
@@ -4075,7 +4138,8 @@ static void bf_panel_tick(struct snd_usb_babyface *chip)
 	 */
 	if (st[3] == BF_PANEL_FLASH_DIM &&
 	    chip->panel_prev[3] != BF_PANEL_FLASH_DIM) {
-		chip->dim_press_count = (chip->dim_press_count + 1) & 0x7fffffff;
+		WRITE_ONCE(chip->dim_press_count,
+			   (chip->dim_press_count + 1) & 0x7fffffff);
 		if (chip->dim_press_kctl)
 			snd_ctl_notify(chip->card, SNDRV_CTL_EVENT_MASK_VALUE,
 				       &chip->dim_press_kctl->id);
@@ -4173,7 +4237,11 @@ static void bf_panel_tick(struct snd_usb_babyface *chip)
 	}
 
 	memcpy(chip->panel_prev, st, sizeof(st));
+	return true;
 }
+
+/* The longest wait between two polls of a unit that does not answer. */
+#define BF_PANEL_POLL_ERR_MS	1000
 
 void babyface_panel_work(struct work_struct *work)
 {
@@ -4183,7 +4251,14 @@ void babyface_panel_work(struct work_struct *work)
 
 	if (READ_ONCE(chip->shutdown))
 		return;
-	bf_panel_tick(chip);
+	if (bf_panel_tick(chip))
+		chip->panel_poll_err_ms = 0;
+	else
+		/* Gone or busy: ask again, but less and less often. */
+		chip->panel_poll_err_ms =
+			min_t(unsigned int, BF_PANEL_POLL_ERR_MS,
+			      max(2 * chip->panel_poll_err_ms,
+				  chip->panel_poll_ms));
 	chip->panel_poll_t = ktime_get();
 	if (chip->panel_restore &&
 	    time_after_eq(jiffies, chip->panel_start + 3 * HZ))
@@ -4198,12 +4273,25 @@ void babyface_panel_work(struct work_struct *work)
 		chip->panel_fast_until = jiffies;
 		ms = chip->panel_poll_ms;
 	}
+	ms = max(ms, chip->panel_poll_err_ms);
 	schedule_delayed_work(&chip->panel_work, msecs_to_jiffies(ms));
 }
 
 void babyface_panel_start(struct snd_usb_babyface *chip)
 {
+	/* The card may be registered, or back from a suspend: the controls
+	 * already share this state.
+	 */
+	guard(mutex)(&chip->mutex);
 	chip->panel_seen = false;
+	/* No gesture survives a suspend: neither a held SELECT nor an OUT
+	 * wheel that had not been written to the 8-bit master yet (the resume
+	 * has just written the masters).
+	 */
+	chip->panel_sel_down = false;
+	chip->panel_out_resync = false;
+	chip->panel_out_wheel_t = 0;
+	chip->panel_poll_err_ms = 0;
 	/* The SELECT channel selection is not in the readback, so the
 	 * driver follows it from the presses.  The unit keeps one per IN
 	 * pair across a driver reload and even a power cycle, with the LEDs
@@ -4867,8 +4955,11 @@ static int bf_eq_upload(struct snd_usb_babyface *chip, const u8 *block)
 	ret = usb_bulk_msg(chip->dev, usb_sndbulkpipe(chip->dev, 0x0a),
 			   buf, BF_EQ_BLOCK_LEN, &len, 1000);
 	kfree(buf);
+	if (!ret && len != BF_EQ_BLOCK_LEN)
+		ret = -EIO;
 	if (ret < 0)
-		dev_err(&chip->dev->dev, "EQ bulk upload failed: %d\n", ret);
+		dev_err_ratelimited(&chip->dev->dev,
+				    "EQ bulk upload failed: %d\n", ret);
 	return ret;
 }
 

@@ -15,6 +15,10 @@
 # use, behind a small shim for the kernel types and helpers.  selftests.sh
 # compiles each selftest with it (gcc -include).
 #
+# A selftest that includes a driver file whole lists what it needs from the
+# others after "only:" instead: those definitions alone, in that order,
+# without the shim and without what they use.
+#
 # Usage: python3 extract_laws.py <selftest.c>  > header.h
 import os
 import re
@@ -109,7 +113,10 @@ def index(src):
 
 def main():
     test = open(sys.argv[1]).read()
-    m = re.search(r"\blaws:(.*?)\*/", test, re.S)
+    m = re.search(r"\bonly:(.*?)\*/", test, re.S)
+    only = m is not None
+    if not only:
+        m = re.search(r"\blaws:(.*?)\*/", test, re.S)
     if not m:
         sys.exit("%s: no \"laws: ...\" marker comment" % sys.argv[1])
     wanted = [w for w in m.group(1).split() if w != "*"]
@@ -135,9 +142,13 @@ def main():
     for name in wanted:
         if name not in defs:
             sys.exit("%s: %s is not defined in the driver" % (sys.argv[1], name))
-        visit(name, [])
+        if only:
+            order.append(name)
+        else:
+            visit(name, [])
 
-    print(SHIM)
+    if not only:
+        print(SHIM)
     for name in order:
         print(defs[name][1] + "\n")
 

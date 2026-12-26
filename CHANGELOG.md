@@ -1,5 +1,33 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- Loading the module sets the four input gains to what the controls show. The
+  unit keeps its gains across a reload, so a mic could stay at 35 dB with its
+  control at 0, and setting 0 again changed nothing.
+- When a write to the unit fails, the control's old value is written back.
+  Many controls could leave the unit half way, with a value that no control
+  showed: 48 V on with its switch off, for example.
+- Loading the module and waking up from a suspend switch the unit's DIM off
+  when the control is off: another host may have left it on.
+- After a failed change of sample rate or a stalled USB endpoint, the next
+  stream sets the unit up again instead of staying without sound.
+- USB errors on the recording side alone now restart the stream. The good
+  playback transfers hid them, and the recording froze, then failed.
+- A failed EQ upload at resume no longer leaves the front panel dead until the
+  next resume.
+- The MIX wheel of the front panel goes on from the level a mixer application
+  has set since the last click, instead of jumping back.
+- The OUT wheel's final level is no longer lost when the output is changed
+  right after turning it, or when one side is very low.
+- With `frames_per_urb=64`, a period of 256 frames or more has two periods in
+  flight again.
+
+### Changed
+- The front panel is polled less and less often, down to once a second, while
+  the unit does not answer.
+
 ## 0.2.15 (2026-12-25)
 
 ### Fixed

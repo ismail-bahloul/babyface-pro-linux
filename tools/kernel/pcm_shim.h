@@ -107,11 +107,11 @@ struct snd_usb_babyface {
 	spinlock_t lock;
 	unsigned int frame_bytes;
 	bool streaming;
-	atomic_t urb_err;
+	atomic_t urb_err[2];
 	struct work_struct stream_work;
 	struct snd_pcm_substream __rcu *subs[2];
-	unsigned long hw_ptr[2];
-	unsigned long prev_period[2];
+	unsigned int hw_ptr[2];
+	unsigned int period_pos[2];
 	ktime_t in_done;
 	unsigned int out_inflight;
 };

@@ -211,7 +211,6 @@ int bf_pitch_write(struct snd_usb_babyface *chip, int pitch)
 int bf_cold_init(struct snd_usb_babyface *chip)
 {
 	const struct bf_rate *r;
-	u16 w;
 	int ret, i;
 
 	for (i = 0; i <= 0x3d; i++) {
@@ -244,8 +243,8 @@ int bf_cold_init(struct snd_usb_babyface *chip)
 	r = bf_rate_lookup(chip->rate);
 	if (!r)
 		return -EINVAL;
-	w = (bf_rate_family(r) << 4) | bf_settings_word(chip);
-	ret = bf_vendor_write(chip, BF_REQ_KEEPALIVE, w,
+	ret = bf_vendor_write(chip, BF_REQ_KEEPALIVE,
+			      (bf_rate_family(r) << 4) | bf_settings_word(chip),
 			      BF_REG_KEEPALIVE_INIT);
 	if (ret < 0)
 		return ret;
@@ -286,11 +285,15 @@ static char bf_seen_keys[BF_SEEN_MAX][BF_SEEN_KEYLEN];
 static unsigned int bf_seen_next;
 static DEFINE_MUTEX(bf_seen_mutex);
 
-/* Record the unit and return whether it was probed before. */
+static const char *bf_seen_key(struct usb_device *dev)
+{
+	return dev->serial && *dev->serial ? dev->serial : dev_name(&dev->dev);
+}
+
+/* Was the unit probed before? */
 static bool bf_seen_before(struct usb_device *dev)
 {
-	const char *key = dev->serial && *dev->serial ? dev->serial :
-			  dev_name(&dev->dev);
+	const char *key = bf_seen_key(dev);
 	unsigned int i;
 
 	guard(mutex)(&bf_seen_mutex);
@@ -298,9 +301,32 @@ static bool bf_seen_before(struct usb_device *dev)
 		if (!strncmp(bf_seen_keys[i], key, BF_SEEN_KEYLEN - 1))
 			return true;
 	}
-	strscpy(bf_seen_keys[bf_seen_next], key, BF_SEEN_KEYLEN);
-	bf_seen_next = (bf_seen_next + 1) % BF_SEEN_MAX;
 	return false;
+}
+
+/* Record a unit seen for the first time, once its card is registered: the
+ * controls of a probe that failed never took the values alsactl restores.
+ */
+static void bf_seen_add(struct usb_device *dev)
+{
+	guard(mutex)(&bf_seen_mutex);
+	strscpy(bf_seen_keys[bf_seen_next], bf_seen_key(dev), BF_SEEN_KEYLEN);
+	bf_seen_next = (bf_seen_next + 1) % BF_SEEN_MAX;
+}
+
+/* Write the four input gains from the cache. */
+static int bf_apply_gains(struct snd_usb_babyface *chip)
+{
+	int mic, ret;
+
+	for (mic = 0; mic < 4; mic++) {
+		ret = bf_vendor_write(chip, BF_REQ_GAIN,
+				      (u16)bf_gain_raw(mic, chip->gain[mic]),
+				      BF_REG_GAIN + mic);
+		if (ret < 0)
+			return ret;
+	}
+	return 0;
 }
 
 /* Re-apply the whole cached mixer state after a resume (the device
@@ -309,21 +335,16 @@ static bool bf_seen_before(struct usb_device *dev)
  */
 int babyface_restore_state(struct snd_usb_babyface *chip)
 {
-	int out, src, mic, ret;
+	int out, src, ret;
 
 	/* Preamp state + commit. */
 	ret = bf_preamp_state_write(chip);
 	if (ret < 0)
 		return ret;
 
-	/* The four input gains. */
-	for (mic = 0; mic < 4; mic++) {
-		ret = bf_vendor_write(chip, BF_REQ_GAIN,
-				      (u16)bf_gain_raw(mic, chip->gain[mic]),
-				      BF_REG_GAIN + mic);
-		if (ret < 0)
-			return ret;
-	}
+	ret = bf_apply_gains(chip);
+	if (ret < 0)
+		return ret;
 
 	/* Masters (8-bit = the real volume) + mutes. */
 	ret = bf_apply_masters(chip);
@@ -374,12 +395,7 @@ int bf_state_apply_flags(struct snd_usb_babyface *chip)
 	if (ret < 0)
 		return ret;
 
-	ret = bf_vendor_write(chip, BF_REQ_PREAMP,
-			      (chip->linked ? 0x0400 : 0x0000) |
-			      (chip->an12 ? 0x1000 : 0x0000), 0x1000);
-	if (ret < 0)
-		return ret;
-	ret = bf_preamp_commit(chip);
+	ret = bf_routing_write(chip, chip->linked, chip->an12);
 	if (ret < 0)
 		return ret;
 
@@ -398,19 +414,26 @@ int bf_state_apply_flags(struct snd_usb_babyface *chip)
 	/* An engaged MS processor, Trim and phase invert come back with
 	 * babyface_restore_state()'s crosspoint loop (bf_xpoint_wire), and at
 	 * probe all three are off: nothing is written behind the cache.
+	 *
+	 * DIM is written off as well as on: the unit may come with it engaged
+	 * by another host.
 	 */
+	return bf_dim_apply(chip, chip->dim);
+}
 
-	/* Re-apply an engaged DIM.  bf_dim_apply() rebuilds dim_saved
-	 * from the Phones master, which is still zero on a fresh chip,
-	 * and keeps the mute state on top of the -20 dB step.
-	 */
-	if (chip->dim) {
-		ret = bf_dim_apply(chip, true);
-		if (ret < 0)
-			return ret;
-	}
-
-	return 0;
+/* Count the frames moved towards the next period boundary, and return
+ * whether they reached it.  Counted apart from the ring position, as the
+ * ring need not hold a whole number of periods.  Caller holds chip->lock.
+ */
+static bool bf_period_crossed(struct snd_usb_babyface *chip,
+			      struct snd_pcm_runtime *rt, int stream,
+			      unsigned int frames)
+{
+	chip->period_pos[stream] += frames;
+	if (chip->period_pos[stream] < rt->period_size)
+		return false;
+	chip->period_pos[stream] %= rt->period_size;
+	return true;
 }
 
 static bool babyface_capture_copy(struct snd_usb_babyface *chip,
@@ -423,12 +446,10 @@ static bool babyface_capture_copy(struct snd_usb_babyface *chip,
 	unsigned int chans = rt->channels;
 	unsigned int copy = min(chans, words) * 4;
 	unsigned int pos, f;
-	unsigned long new_period;
-	bool crossed = false;
 	u8 *dst;
 
 	guard(spinlock)(&chip->lock);
-	pos = chip->hw_ptr[SNDRV_PCM_STREAM_CAPTURE] % buf_frames;
+	pos = chip->hw_ptr[SNDRV_PCM_STREAM_CAPTURE];
 	for (f = 0; f < frames; f++) {
 		dst = rt->dma_area + frames_to_bytes(rt, pos);
 		/* The frame carries the device's own order: AN1-4, AS1/2,
@@ -452,14 +473,8 @@ static bool babyface_capture_copy(struct snd_usb_babyface *chip,
 		if (pos >= buf_frames)
 			pos = 0;
 	}
-	chip->hw_ptr[SNDRV_PCM_STREAM_CAPTURE] += frames;
-	new_period = chip->hw_ptr[SNDRV_PCM_STREAM_CAPTURE] / rt->period_size;
-	if (new_period != chip->prev_period[SNDRV_PCM_STREAM_CAPTURE]) {
-		chip->prev_period[SNDRV_PCM_STREAM_CAPTURE] = new_period;
-		crossed = true;
-	}
-
-	return crossed;
+	chip->hw_ptr[SNDRV_PCM_STREAM_CAPTURE] = pos;
+	return bf_period_crossed(chip, rt, SNDRV_PCM_STREAM_CAPTURE, frames);
 }
 
 static bool babyface_playback_copy(struct snd_usb_babyface *chip,
@@ -472,8 +487,6 @@ static bool babyface_playback_copy(struct snd_usb_babyface *chip,
 	unsigned int chans = rt->channels;
 	unsigned int copy = min(chans, words) * 4;
 	unsigned int pos, f;
-	unsigned long new_period;
-	bool crossed = false;
 	const u8 *src;
 
 	guard(spinlock)(&chip->lock);
@@ -486,7 +499,7 @@ static bool babyface_playback_copy(struct snd_usb_babyface *chip,
 	 * on the hardware PCM it opens) relies on the pointer moving with
 	 * the device.
 	 */
-	pos = chip->hw_ptr[SNDRV_PCM_STREAM_PLAYBACK] % buf_frames;
+	pos = chip->hw_ptr[SNDRV_PCM_STREAM_PLAYBACK];
 	for (f = 0; f < frames; f++) {
 		u8 *frame = data + f * chip->frame_bytes;
 
@@ -504,25 +517,26 @@ static bool babyface_playback_copy(struct snd_usb_babyface *chip,
 		if (pos >= buf_frames)
 			pos = 0;
 	}
-	chip->hw_ptr[SNDRV_PCM_STREAM_PLAYBACK] += frames;
-	new_period = chip->hw_ptr[SNDRV_PCM_STREAM_PLAYBACK] / rt->period_size;
-	if (new_period != chip->prev_period[SNDRV_PCM_STREAM_PLAYBACK]) {
-		chip->prev_period[SNDRV_PCM_STREAM_PLAYBACK] = new_period;
-		crossed = true;
-	}
-
-	return crossed;
+	chip->hw_ptr[SNDRV_PCM_STREAM_PLAYBACK] = pos;
+	return bf_period_crossed(chip, rt, SNDRV_PCM_STREAM_PLAYBACK, frames);
 }
 
-/* Count a bad URB.  Once BF_URB_ERR_STOP of them are in a row, queue
+static void bf_urb_err_clear(struct snd_usb_babyface *chip)
+{
+	atomic_set(&chip->urb_err[0], 0);
+	atomic_set(&chip->urb_err[1], 0);
+}
+
+/* Count a bad URB, per direction: the good URBs of one direction say nothing
+ * about the other.  Once BF_URB_ERR_STOP of them are in a row, queue
  * stream_work to stop the session and return true: the URB must not be
  * resubmitted.  Some host controllers fail a URB on a broken endpoint
  * at once, without waiting for the bus, and a handler that resubmits
  * regardless can then spin in interrupt context until the work runs.
  */
-static bool babyface_urb_error(struct snd_usb_babyface *chip)
+static bool babyface_urb_error(struct snd_usb_babyface *chip, int dir)
 {
-	if (atomic_inc_return(&chip->urb_err) < BF_URB_ERR_STOP)
+	if (atomic_inc_return(&chip->urb_err[dir]) < BF_URB_ERR_STOP)
 		return false;
 	schedule_work(&chip->stream_work);
 	return true;
@@ -533,12 +547,12 @@ static bool babyface_urb_error(struct snd_usb_babyface *chip)
  * the count has to stand until stream_work has seen it; clearing it
  * here would leave the session running on fewer and fewer URBs.
  */
-static void babyface_urb_ok(struct snd_usb_babyface *chip)
+static void babyface_urb_ok(struct snd_usb_babyface *chip, int dir)
 {
-	int err = atomic_read(&chip->urb_err);
+	int err = atomic_read(&chip->urb_err[dir]);
 
 	while (err && err < BF_URB_ERR_STOP &&
-	       !atomic_try_cmpxchg(&chip->urb_err, &err, 0))
+	       !atomic_try_cmpxchg(&chip->urb_err[dir], &err, 0))
 		;
 }
 
@@ -547,9 +561,9 @@ static void babyface_urb_ok(struct snd_usb_babyface *chip)
  * can leave the session running on fewer and fewer URBs, or on none at
  * all when urbs_active is 2.  Treat it as fatal at once.
  */
-static void babyface_urb_resubmit_failed(struct snd_usb_babyface *chip)
+static void babyface_urb_resubmit_failed(struct snd_usb_babyface *chip, int dir)
 {
-	atomic_set(&chip->urb_err, BF_URB_ERR_STOP);
+	atomic_set(&chip->urb_err[dir], BF_URB_ERR_STOP);
 	schedule_work(&chip->stream_work);
 }
 
@@ -608,11 +622,11 @@ static void babyface_complete_in(struct urb *urb)
 			return;		/* killed, or the device is gone */
 		dev_dbg_ratelimited(&chip->dev->dev, "IN urb status %d\n",
 				    urb->status);
-		if (babyface_urb_error(chip))
+		if (babyface_urb_error(chip, SNDRV_PCM_STREAM_CAPTURE))
 			return;
 		goto resubmit;
 	}
-	babyface_urb_ok(chip);
+	babyface_urb_ok(chip, SNDRV_PCM_STREAM_CAPTURE);
 	scoped_guard(spinlock_irqsave, &chip->lock)
 		chip->in_done = ktime_get();
 
@@ -640,7 +654,7 @@ resubmit:
 	if (ret < 0) {
 		dev_err_ratelimited(&chip->dev->dev,
 				    "IN resubmit failed: %d\n", ret);
-		babyface_urb_resubmit_failed(chip);
+		babyface_urb_resubmit_failed(chip, SNDRV_PCM_STREAM_CAPTURE);
 	}
 }
 
@@ -657,13 +671,13 @@ static void babyface_complete_out(struct urb *urb)
 			return;		/* killed, or the device is gone */
 		dev_dbg_ratelimited(&chip->dev->dev, "OUT urb status %d\n",
 				    urb->status);
-		if (babyface_urb_error(chip)) {
+		if (babyface_urb_error(chip, SNDRV_PCM_STREAM_PLAYBACK)) {
 			bf_out_lost(chip);
 			return;
 		}
 		goto resubmit;
 	}
-	babyface_urb_ok(chip);
+	babyface_urb_ok(chip, SNDRV_PCM_STREAM_PLAYBACK);
 
 	scoped_guard(rcu) {
 		subs = rcu_dereference(chip->subs[SNDRV_PCM_STREAM_PLAYBACK]);
@@ -695,7 +709,7 @@ resubmit:
 		dev_err_ratelimited(&chip->dev->dev,
 				    "OUT resubmit failed: %d\n", ret);
 		bf_out_lost(chip);
-		babyface_urb_resubmit_failed(chip);
+		babyface_urb_resubmit_failed(chip, SNDRV_PCM_STREAM_PLAYBACK);
 	}
 }
 
@@ -717,7 +731,7 @@ void babyface_stream_kill(struct snd_usb_babyface *chip)
 	/* Errors of the session that is gone, such as one counted by a
 	 * handler that raced the kill, must not stop the next one.
 	 */
-	atomic_set(&chip->urb_err, 0);
+	bf_urb_err_clear(chip);
 	chip->stream_stopped = ktime_get();
 }
 
@@ -768,6 +782,18 @@ void babyface_pcm_stop_both(struct snd_usb_babyface *chip, snd_pcm_state_t state
  * through it, and an already connected client stays silent afterwards.
  */
 
+/* Select the bandwidth class.  A failure leaves the interface without
+ * usable endpoints: remember it, so that the next hw_params or session start
+ * selects the altsetting again even at the rate the driver already holds.
+ */
+static int bf_set_alt(struct snd_usb_babyface *chip, unsigned int alt)
+{
+	int ret = usb_set_interface(chip->dev, BF_IFACE, alt);
+
+	chip->alt_stale = ret < 0;
+	return ret;
+}
+
 /* Start the session.  Caller holds chip->mutex. */
 static int babyface_stream_start(struct snd_usb_babyface *chip)
 {
@@ -783,6 +809,17 @@ static int babyface_stream_start(struct snd_usb_babyface *chip)
 	since = ktime_ms_delta(ktime_get(), chip->stream_stopped);
 	if (since < BF_SESSION_GAP_MS)
 		msleep(BF_SESSION_GAP_MS - since);
+
+	/* No endpoints to stream on after a failed SET_INTERFACE, and an
+	 * endpoint that stalled stays halted: selecting the altsetting again
+	 * cures both.  An application recovers from an xrun or a suspend with
+	 * prepare alone, so this cannot wait for its next hw_params.
+	 */
+	if (chip->alt_stale) {
+		ret = bf_set_alt(chip, chip->alt);
+		if (ret < 0)
+			goto err;
+	}
 
 	/* A session start is what the RME Windows driver sends
 	 * (cap_audio): the trigger pair, the URBs, the arm.  The device
@@ -833,7 +870,7 @@ static int babyface_stream_start(struct snd_usb_babyface *chip)
 	/* A count left over from the previous session would stop this one
 	 * as soon as a URB errors, or through a stream_work still queued.
 	 */
-	atomic_set(&chip->urb_err, 0);
+	bf_urb_err_clear(chip);
 	/* Mark the session live before the first URB goes out, not once the
 	 * state is restored: the URBs complete while the vendor writes below
 	 * are still running, and ->streaming is what says the session is
@@ -843,7 +880,10 @@ static int babyface_stream_start(struct snd_usb_babyface *chip)
 		chip->out_inflight = chip->urbs_active;
 		chip->in_done = ktime_get();
 	}
-	WRITE_ONCE(chip->streaming, true);
+	/* Pairs with the smp_load_acquire() in trigger START: who sees the
+	 * session live also sees the rate and the URB geometry it runs at.
+	 */
+	smp_store_release(&chip->streaming, true);
 	for (i = 0; i < chip->urbs_active; i++) {
 		ret = usb_submit_urb(chip->urbs_in[i], GFP_KERNEL);
 		if (ret < 0)
@@ -892,14 +932,17 @@ void babyface_stream_work(struct work_struct *work)
 
 	guard(mutex)(&chip->mutex);
 	if (!chip->shutdown &&
-	    atomic_read(&chip->urb_err) >= BF_URB_ERR_STOP) {
-		dev_err(&chip->dev->dev,
-			"stream error: %d consecutive bad URBs, stopping (apps re-arm)\n",
-			BF_URB_ERR_STOP);
+	    (atomic_read(&chip->urb_err[0]) >= BF_URB_ERR_STOP ||
+	     atomic_read(&chip->urb_err[1]) >= BF_URB_ERR_STOP)) {
+		dev_err_ratelimited(&chip->dev->dev,
+				    "stream error: %d consecutive bad URBs, stopping (apps re-arm)\n",
+				    BF_URB_ERR_STOP);
 		if (chip->streaming)
 			babyface_stream_kill(chip);
+		/* The endpoints may be halted, see babyface_stream_start(). */
+		chip->alt_stale = true;
 		babyface_pcm_stop_both(chip, SNDRV_PCM_STATE_XRUN);
-		atomic_set(&chip->urb_err, 0);
+		bf_urb_err_clear(chip);
 	}
 }
 
@@ -912,7 +955,8 @@ static const struct snd_pcm_hardware babyface_pcm_hw = {
 	.info = SNDRV_PCM_INFO_MMAP |
 		SNDRV_PCM_INFO_MMAP_VALID |
 		SNDRV_PCM_INFO_INTERLEAVED |
-		SNDRV_PCM_INFO_BLOCK_TRANSFER,
+		SNDRV_PCM_INFO_BLOCK_TRANSFER |
+		SNDRV_PCM_INFO_JOINT_DUPLEX,
 	.formats = SNDRV_PCM_FMTBIT_S32_LE,
 	.rate_min = 32000,
 	.rate_max = 192000,
@@ -941,11 +985,16 @@ static unsigned int bf_session_period(struct snd_usb_babyface *chip)
  * xrun (128 and 256 frames at 48 kHz, 12 channels, mmap, real-time
  * priority), and for other rates only while a URB lasts at least 1.33 ms,
  * the length of those.  Below that the URB is already near its floor.
+ * Not with module parameters that already cut the period into several URBs
+ * or leave no room for three: nurbs would then hold less than two periods.
  */
-static bool bf_split_period(const struct bf_rate *r, unsigned int period)
+static bool bf_split_period(struct snd_usb_babyface *chip,
+			    const struct bf_rate *r, unsigned int period)
 {
 	return period >= 128 && period <= 256 &&
-	       (period / 2) * 750 >= r->rate;
+	       (period / 2) * 750 >= r->rate &&
+	       period <= rounddown(chip->frames_per_urb, r->min_fpu) &&
+	       chip->nurbs >= 3;
 }
 
 /* The URB size for a session, chosen from the period the application
@@ -969,7 +1018,7 @@ static unsigned int bf_urb_frames(struct snd_usb_babyface *chip,
 	if (!hi || lo > hi || period < pkt)
 		return 0;
 	urb = rounddown(period / DIV_ROUND_UP(period, hi), pkt);
-	if (bf_split_period(r, period))
+	if (bf_split_period(chip, r, period))
 		urb = rounddown(urb / 2, pkt);
 	urb = clamp(urb, lo, hi);
 	return urb <= period ? urb : 0;
@@ -1221,10 +1270,11 @@ static int babyface_pcm_hw_params(struct snd_pcm_substream *subs,
 	 */
 	urb = bf_urb_frames(chip, r, params_period_size(params));
 	if (!urb) {
-		dev_err(&chip->dev->dev,
-			"rate %u Hz, period %u: no URB size fits (packet %u frames, URBs %u..%u)\n",
-			r->rate, params_period_size(params), r->min_fpu,
-			chip->urb_frames_min, chip->frames_per_urb);
+		dev_err_ratelimited(&chip->dev->dev,
+				    "rate %u Hz, period %u: no URB size fits (packet %u frames, URBs %u..%u)\n",
+				    r->rate, params_period_size(params),
+				    r->min_fpu, chip->urb_frames_min,
+				    chip->frames_per_urb);
 		return -EINVAL;
 	}
 
@@ -1232,7 +1282,7 @@ static int babyface_pcm_hw_params(struct snd_pcm_substream *subs,
 	/* disconnect() has let go of the interface: do not re-point it. */
 	if (chip->shutdown)
 		return -ENODEV;
-	if (r->rate != chip->rate) {
+	if (r->rate != chip->rate || chip->alt_stale) {
 		/* The rule in open() normally means no other application
 		 * asks for a rate other than the running one.  It can still
 		 * happen when the other direction was set up between this
@@ -1241,7 +1291,7 @@ static int babyface_pcm_hw_params(struct snd_pcm_substream *subs,
 		 * pitch, with no error and no xrun, because a negotiated rate
 		 * is never revised for a live substream.
 		 */
-		if (bf_other_holds_clock(chip, subs)) {
+		if (r->rate != chip->rate && bf_other_holds_clock(chip, subs)) {
 			dev_dbg(&chip->dev->dev,
 				"rate %u Hz refused: %u Hz stream set up\n",
 				r->rate, chip->rate);
@@ -1258,7 +1308,7 @@ static int babyface_pcm_hw_params(struct snd_pcm_substream *subs,
 			babyface_stream_kill(chip);
 			babyface_pcm_stop_both(chip, SNDRV_PCM_STATE_XRUN);
 		}
-		ret = usb_set_interface(chip->dev, BF_IFACE, r->alt);
+		ret = bf_set_alt(chip, r->alt);
 		if (ret < 0)
 			return ret;
 		chip->rate = r->rate;
@@ -1304,7 +1354,7 @@ static int babyface_pcm_hw_params(struct snd_pcm_substream *subs,
 		 * gets more queued than its own buffer.
 		 */
 		n = 2 * (params_period_size(params) / urb);
-		if (bf_split_period(r, params_period_size(params)))
+		if (bf_split_period(chip, r, params_period_size(params)))
 			n--;
 		n = clamp_t(unsigned int, n, 2, chip->nurbs);
 		if (urb != chip->urb_frames || n != chip->urbs_active) {
@@ -1378,7 +1428,7 @@ static int babyface_pcm_prepare(struct snd_pcm_substream *subs)
 
 	scoped_guard(spinlock_irqsave, &chip->lock) {
 		chip->hw_ptr[subs->stream] = 0;
-		chip->prev_period[subs->stream] = 0;
+		chip->period_pos[subs->stream] = 0;
 	}
 	return 0;
 }
@@ -1393,7 +1443,7 @@ static int babyface_pcm_trigger(struct snd_pcm_substream *subs, int cmd)
 	 */
 	case SNDRV_PCM_TRIGGER_START:
 		/* A URB error may have stopped the session since prepare. */
-		if (!READ_ONCE(chip->streaming))
+		if (!smp_load_acquire(&chip->streaming))
 			return -EPIPE;
 		/* The other direction may have changed the rate or the
 		 * URB geometry since this substream was prepared, and
@@ -1406,7 +1456,7 @@ static int babyface_pcm_trigger(struct snd_pcm_substream *subs, int cmd)
 			return -EPIPE;
 		scoped_guard(spinlock_irqsave, &chip->lock) {
 			chip->hw_ptr[subs->stream] = 0;
-			chip->prev_period[subs->stream] = 0;
+			chip->period_pos[subs->stream] = 0;
 		}
 		return 0;
 	case SNDRV_PCM_TRIGGER_STOP:
@@ -1471,12 +1521,10 @@ static snd_pcm_uframes_t bf_delay(struct snd_usb_babyface *chip,
 static snd_pcm_uframes_t babyface_pcm_pointer(struct snd_pcm_substream *subs)
 {
 	struct snd_usb_babyface *chip = snd_pcm_substream_chip(subs);
-	snd_pcm_uframes_t pos;
 
 	guard(spinlock_irqsave)(&chip->lock);
-	pos = chip->hw_ptr[subs->stream] % subs->runtime->buffer_size;
 	subs->runtime->delay = bf_delay(chip, subs);
-	return pos;
+	return chip->hw_ptr[subs->stream];
 }
 
 static const struct snd_pcm_ops babyface_pcm_ops = {
@@ -1672,7 +1720,7 @@ static int babyface_probe(struct usb_interface *intf,
 	struct snd_card *card;
 	struct snd_pcm *pcm;
 	unsigned int urbsize;
-	bool preamp_read, alt_set = false;
+	bool alt_set = false;
 	u8 st[4];
 	unsigned int slot;
 	int i, err;
@@ -1740,7 +1788,7 @@ static int babyface_probe(struct usb_interface *intf,
 	chip->panel_poll_ms = clamp(panel_poll_ms, 10, 1000);
 	mutex_init(&chip->mutex);
 	spin_lock_init(&chip->lock);
-	atomic_set(&chip->urb_err, 0);
+	bf_urb_err_clear(chip);
 	INIT_WORK(&chip->stream_work, babyface_stream_work);
 	INIT_DELAYED_WORK(&chip->panel_work, babyface_panel_work);
 
@@ -1793,12 +1841,13 @@ static int babyface_probe(struct usb_interface *intf,
 	 * across power cycles.  Read it at wIndex 0, the index TotalMix
 	 * polls (a read at the write index, 0x003F, returns 0), and
 	 * before the cold init, whose 0x16 clears zero it; it is written
-	 * back after.  Boost shares -10dBV's bits and only exists in the
-	 * one-shot commit value, so it cannot be recovered here.
+	 * back after.  If the read fails, what is written is the default,
+	 * 48V off, so that the controls tell the truth either way.  Boost
+	 * shares -10dBV's bits and only exists in the one-shot commit value,
+	 * so it cannot be recovered here.
 	 */
 	err = bf_vendor_read(chip, BF_REQ_PREAMP, BF_REG_PREAMP_READ, st);
-	preamp_read = err >= 0;
-	if (!preamp_read) {
+	if (err < 0) {
 		dev_dbg(&intf->dev, "preamp readback failed: %d\n", err);
 	} else {
 		chip->preamp = st[0] & (BF_PREAMP_REF_MASK |
@@ -1817,12 +1866,18 @@ static int babyface_probe(struct usb_interface *intf,
 		dev_err(&intf->dev, "cold init failed: %d\n", err);
 		goto error;
 	}
-	if (preamp_read) {
-		err = bf_preamp_state_write(chip);
-		if (err < 0) {
-			dev_err(&intf->dev, "preamp restore failed: %d\n", err);
-			goto error;
-		}
+	err = bf_preamp_state_write(chip);
+	if (err < 0) {
+		dev_err(&intf->dev, "preamp restore failed: %d\n", err);
+		goto error;
+	}
+	/* The cold init leaves the input gains where the last host put them
+	 * and they have no readback: set them to what the controls show.
+	 */
+	err = bf_apply_gains(chip);
+	if (err < 0) {
+		dev_err(&intf->dev, "gain write failed: %d\n", err);
+		goto error;
 	}
 
 	bf_eq_defaults(chip);
@@ -1980,6 +2035,8 @@ static int babyface_probe(struct usb_interface *intf,
 		dev_err(&intf->dev, "snd_card_register failed: %d\n", err);
 		goto error;
 	}
+	if (!chip->reprobe)
+		bf_seen_add(dev);
 
 	/* The panel poll mirrors the physical buttons/wheel into the
 	 * Front Panel controls; it runs for the whole card lifetime.
@@ -2077,7 +2134,7 @@ static int bf_resume_locked(struct snd_usb_babyface *chip)
 {
 	int err;
 
-	err = usb_set_interface(chip->dev, BF_IFACE, chip->alt);
+	err = bf_set_alt(chip, chip->alt);
 	if (err < 0)
 		return err;
 	err = bf_cold_init(chip);
@@ -2091,9 +2148,14 @@ static int bf_resume_locked(struct snd_usb_babyface *chip)
 		return err;
 	/* The device lost its DSP across the suspend; the bulk EQ uploads
 	 * are not part of the register state re-applied above, so re-send
-	 * them.
+	 * them.  A failure is not one of the resume: the card works without,
+	 * and the next hw_params tries again.
 	 */
-	return bf_eq_reupload(chip);
+	err = bf_eq_reupload(chip);
+	if (err < 0)
+		dev_warn(&chip->dev->dev, "EQ upload at resume failed: %d\n",
+			 err);
+	return 0;
 }
 
 static int babyface_resume(struct usb_interface *intf)

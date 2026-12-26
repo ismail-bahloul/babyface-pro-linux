@@ -87,8 +87,8 @@ static void capture_wraps(unsigned int words)
 	char name[64];
 
 	rig_init(&r, SNDRV_PCM_STREAM_CAPTURE, words);
-	/* Five URBs: 160 frames through an 80-frame ring. */
-	for (urb = 0; urb < 5; urb++) {
+	/* Six URBs: 192 frames through an 80-frame ring. */
+	for (urb = 0; urb < 6; urb++) {
 		for (f = 0; f < URB_FRAMES; f++)
 			for (w = 0; w < words; w++) {
 				uint32_t v = sample(frame + f, w);
@@ -111,14 +111,14 @@ static void capture_wraps(unsigned int words)
 	snprintf(name, sizeof(name), "capture %u words: ring content", words);
 	chk(name, bad, 0);
 	snprintf(name, sizeof(name), "capture %u words: hw_ptr", words);
-	chk(name, r.chip.hw_ptr[SNDRV_PCM_STREAM_CAPTURE], 160);
+	chk(name, r.chip.hw_ptr[SNDRV_PCM_STREAM_CAPTURE], 192 % RING_FRAMES);
 	/* Boundaries at 40, 80, 120 and 160: the URBs ending at 64, 96,
-	 * 128 and 160 cross one each.
+	 * 128 and 160 cross one each, and the sixth none.
 	 */
 	snprintf(name, sizeof(name), "capture %u words: periods elapsed", words);
 	chk(name, r.subs.periods_elapsed, 4);
 	snprintf(name, sizeof(name), "capture %u words: resubmitted", words);
-	chk(name, r.urb.submitted, 5);
+	chk(name, r.urb.submitted, 6);
 }
 
 static void playback_wraps(unsigned int words)
@@ -134,7 +134,7 @@ static void playback_wraps(unsigned int words)
 
 			memcpy(r.ring + (f * CHANNELS + w) * 4, &v, 4);
 		}
-	for (urb = 0; urb < 5; urb++) {
+	for (urb = 0; urb < 6; urb++) {
 		memset(r.buf, 0xee, sizeof(r.buf));
 		babyface_complete_out(&r.urb);
 		for (f = 0; f < URB_FRAMES; f++)
@@ -153,7 +153,7 @@ static void playback_wraps(unsigned int words)
 	snprintf(name, sizeof(name), "playback %u words: URB content", words);
 	chk(name, bad, 0);
 	snprintf(name, sizeof(name), "playback %u words: hw_ptr", words);
-	chk(name, r.chip.hw_ptr[SNDRV_PCM_STREAM_PLAYBACK], 160);
+	chk(name, r.chip.hw_ptr[SNDRV_PCM_STREAM_PLAYBACK], 192 % RING_FRAMES);
 	snprintf(name, sizeof(name), "playback %u words: periods elapsed", words);
 	chk(name, r.subs.periods_elapsed, 4);
 }
@@ -193,11 +193,11 @@ static void error_runs(void)
 	r.urb.status = -EPROTO;
 	babyface_complete_in(&r.urb);
 	babyface_complete_in(&r.urb);
-	chk("2 bad IN URBs: counted", atomic_read(&r.chip.urb_err), 2);
+	chk("2 bad IN URBs: counted", atomic_read(&r.chip.urb_err[SNDRV_PCM_STREAM_CAPTURE]), 2);
 	chk("2 bad IN URBs: still resubmitted", r.urb.submitted, 2);
 	r.urb.status = 0;
 	babyface_complete_in(&r.urb);
-	chk("then a good one: count cleared", atomic_read(&r.chip.urb_err), 0);
+	chk("then a good one: count cleared", atomic_read(&r.chip.urb_err[SNDRV_PCM_STREAM_CAPTURE]), 0);
 	chk("then a good one: no stop", r.chip.stream_work.scheduled, 0);
 
 	/* BF_URB_ERR_STOP in a row: stop, and no resubmit of the last. */
@@ -211,8 +211,18 @@ static void error_runs(void)
 	/* A good URB after the stop must not clear the count. */
 	r.urb.status = 0;
 	babyface_complete_in(&r.urb);
-	chk("good URB after stop: count stands", atomic_read(&r.chip.urb_err),
+	chk("good URB after stop: count stands", atomic_read(&r.chip.urb_err[SNDRV_PCM_STREAM_CAPTURE]),
 	    BF_URB_ERR_STOP);
+	/* Capture errors between good playback URBs are a run all the same. */
+	rig_init(&r, SNDRV_PCM_STREAM_CAPTURE, 14);
+	for (i = 0; i < BF_URB_ERR_STOP; i++) {
+		r.urb.status = -EPROTO;
+		babyface_complete_in(&r.urb);
+		r.urb.status = 0;
+		babyface_complete_out(&r.urb);
+	}
+	chk("bad IN between good OUT URBs: stop queued",
+	    r.chip.stream_work.scheduled, 1);
 }
 
 static void killed_urbs(void)
@@ -227,7 +237,7 @@ static void killed_urbs(void)
 		babyface_complete_in(&r.urb);
 		babyface_complete_out(&r.urb);
 	}
-	chk("killed URBs: not counted", atomic_read(&r.chip.urb_err), 0);
+	chk("killed URBs: not counted", atomic_read(&r.chip.urb_err[SNDRV_PCM_STREAM_CAPTURE]), 0);
 	chk("killed URBs: not resubmitted", r.urb.submitted, 0);
 
 	/* A session being stopped: completions retire their URBs. */
@@ -236,7 +246,7 @@ static void killed_urbs(void)
 	babyface_complete_in(&r.urb);
 	babyface_complete_out(&r.urb);
 	chk("stopping session: not resubmitted", r.urb.submitted, 0);
-	chk("stopping session: not an error", atomic_read(&r.chip.urb_err), 0);
+	chk("stopping session: not an error", atomic_read(&r.chip.urb_err[SNDRV_PCM_STREAM_CAPTURE]), 0);
 }
 
 static void resubmit_failure(void)
@@ -248,7 +258,7 @@ static void resubmit_failure(void)
 	usb_submit_ret = -EPERM;
 	babyface_complete_out(&r.urb);
 	usb_submit_ret = 0;
-	chk("failed OUT resubmit: fatal at once", atomic_read(&r.chip.urb_err),
+	chk("failed OUT resubmit: fatal at once", atomic_read(&r.chip.urb_err[SNDRV_PCM_STREAM_PLAYBACK]),
 	    BF_URB_ERR_STOP);
 	chk("failed OUT resubmit: stop queued", r.chip.stream_work.scheduled, 1);
 	chk("failed OUT resubmit: URB leaves the queue", r.chip.out_inflight, 1);
@@ -265,7 +275,7 @@ static void resubmit_failure(void)
 	usb_submit_ret = -EPERM;
 	babyface_complete_in(&r.urb);
 	usb_submit_ret = 0;
-	chk("failed IN resubmit: fatal at once", atomic_read(&r.chip.urb_err),
+	chk("failed IN resubmit: fatal at once", atomic_read(&r.chip.urb_err[SNDRV_PCM_STREAM_CAPTURE]),
 	    BF_URB_ERR_STOP);
 }
 

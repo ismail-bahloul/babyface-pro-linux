@@ -153,8 +153,7 @@
  * NOTE 2026-08-26 (cap_reflevel3.pcap): the 0x0C "base" is NOT a
  * constant - it is the Instr 3/4 REF-LEVEL bits (bits 2-3, +4dBu =
  * 0x0C set; -10dBV/Boost = clear; Boost additionally commits 0x21
- * wVal 0x0003).  Keeping it always set = forcing the default +4dBu,
- * which is correct for the driver (no ref-level control).
+ * wVal 0x0003).  "Instrument Ref Level" sets them, +4dBu by default.
  */
 #define BF_REG_PREAMP			0x003f
 #define BF_REG_PREAMP_READ		0x0000
@@ -285,7 +284,8 @@
  */
 #define BF_MASTER_0DB			0x2000
 
-/* Each output has two master registers, and TotalMix writes both.  The
+/* The first BF_MASTER_8_OUTS outputs have two master registers, and
+ * TotalMix writes both; the ADAT ones have the 16-bit one alone.  The
  * 8-bit one is the analog level (hardware-verified 2026-08-24: writing
  * it changes the level of an analog output, the 16-bit does not), in
  * 0.5 dB steps: 0xf3 = 0 dB (the scene-load default), bottom 0x73 =
@@ -428,6 +428,7 @@ struct snd_usb_babyface {
 	unsigned int frame_bytes;	/* 56/40/32 for alt 1/2/3 */
 	unsigned int rate;
 	unsigned int alt;
+	bool alt_stale;			/* select the altsetting again */
 	int pitch;			/* varispeed in 0.1% (-50..+50) */
 	int stream_users;		/* substreams set up (hw_params..hw_free) */
 	bool stream_setup[2];		/* per direction, counted in stream_users */
@@ -436,7 +437,9 @@ struct snd_usb_babyface {
 	ktime_t stream_stopped;		/* when the last session's URBs stopped */
 	bool shutdown;
 	unsigned int slot;		/* index[]/id[] entry, see probe() */
-	atomic_t urb_err;		/* consecutive bad URBs (stops the stream) */
+	atomic_t urb_err[2];		/* per direction: consecutive bad URBs (stops
+					 * the stream)
+					 */
 	struct work_struct stream_work;
 
 	/* Set in open() and cleared in close() under ->lock.  The URB
@@ -444,8 +447,8 @@ struct snd_usb_babyface {
 	 * rcu_read_lock(); close() waits them out with synchronize_rcu().
 	 */
 	struct snd_pcm_substream __rcu *subs[2];
-	unsigned long hw_ptr[2];
-	unsigned long prev_period[2];
+	unsigned int hw_ptr[2];		/* in the ring, in frames */
+	unsigned int period_pos[2];	/* since the last period boundary */
 	/* For runtime->delay: when the last IN URB completed, and the OUT
 	 * URBs in flight.  Under ->lock.
 	 */
@@ -502,7 +505,6 @@ struct snd_usb_babyface {
 	u16 fxs[14];			/* FX send per source, 0..0x1000 */
 	bool fxs_stereo[2];		/* AN1/2, AN3/4 sent left and right */
 	u16 fxr[6];			/* FX return per output, 0..0x4000 */
-	u16 dim_saved[2];		/* pre-DIM Main master (L/R) */
 	bool dim;			/* DIM engaged (-20 dB on Main) */
 	u16 dim_steps;			/* DIM's cut in master steps (2 per dB) */
 	bool main_mono;			/* Main Mono: stereo sources summed on Main */
@@ -570,10 +572,12 @@ struct snd_usb_babyface {
 	ktime_t panel_out_wheel_t;	/* estimated time of the last count */
 	ktime_t panel_poll_t;		/* when the previous poll ran */
 	unsigned long panel_fast_until;	/* jiffies: poll fast until then */
+	unsigned int panel_poll_err_ms;	/* poll interval while reads fail */
 	int panel_out_wheel_dir;	/* its direction, +1 or -1 */
 	int panel_out_wheel_out;	/* the output it moved */
 	bool panel_out_resync;		/* 8-bit write due once at rest */
 	int panel_mix_db2;		/* MIX-mode monitoring level (dB x2) */
+	u16 panel_mix_last;		/* the crosspoint value it stands for */
 	u8 panel_mix_disp[4];		/* MIX-mode VU display shadow per mic
 					 * (0x1A 0x000A+mic - written on change
 					 * so the input VU follows the wheel)
@@ -633,6 +637,7 @@ int bf_preamp_commit(struct snd_usb_babyface *chip);
 int bf_gain_max_db(int mic);
 u8 bf_gain_raw(int mic, int db);
 int bf_loopback_write_map(struct snd_usb_babyface *chip, int out, bool on);
+int bf_routing_write(struct snd_usb_babyface *chip, bool linked, bool an12);
 int bf_dim_apply(struct snd_usb_babyface *chip, bool on);
 int bf_fx_restore(struct snd_usb_babyface *chip);
 int babyface_create_fx_levels(struct snd_usb_babyface *chip);
