@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.16 (2026-12-26)
 
 ### Fixed
 - Loading the module sets the four input gains to what the controls show. The
