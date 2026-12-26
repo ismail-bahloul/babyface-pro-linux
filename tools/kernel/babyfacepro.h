@@ -428,7 +428,7 @@ struct snd_usb_babyface {
 	unsigned int frame_bytes;	/* 56/40/32 for alt 1/2/3 */
 	unsigned int rate;
 	unsigned int alt;
-	bool alt_stale;			/* the last SET_INTERFACE failed: retry */
+	bool alt_stale;			/* select the altsetting again */
 	int pitch;			/* varispeed in 0.1% (-50..+50) */
 	int stream_users;		/* substreams set up (hw_params..hw_free) */
 	bool stream_setup[2];		/* per direction, counted in stream_users */

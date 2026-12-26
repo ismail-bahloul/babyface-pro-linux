@@ -775,6 +775,18 @@ void babyface_pcm_stop_both(struct snd_usb_babyface *chip, snd_pcm_state_t state
  * through it, and an already connected client stays silent afterwards.
  */
 
+/* Select the bandwidth class.  A failure leaves the interface without
+ * usable endpoints: remember it, so that the next hw_params or session start
+ * selects the altsetting again even at the rate the driver already holds.
+ */
+static int bf_set_alt(struct snd_usb_babyface *chip, unsigned int alt)
+{
+	int ret = usb_set_interface(chip->dev, BF_IFACE, alt);
+
+	chip->alt_stale = ret < 0;
+	return ret;
+}
+
 /* Start the session.  Caller holds chip->mutex. */
 static int babyface_stream_start(struct snd_usb_babyface *chip)
 {
@@ -790,6 +802,17 @@ static int babyface_stream_start(struct snd_usb_babyface *chip)
 	since = ktime_ms_delta(ktime_get(), chip->stream_stopped);
 	if (since < BF_SESSION_GAP_MS)
 		msleep(BF_SESSION_GAP_MS - since);
+
+	/* No endpoints to stream on after a failed SET_INTERFACE, and an
+	 * endpoint that stalled stays halted: selecting the altsetting again
+	 * cures both.  An application recovers from an xrun or a suspend with
+	 * prepare alone, so this cannot wait for its next hw_params.
+	 */
+	if (chip->alt_stale) {
+		ret = bf_set_alt(chip, chip->alt);
+		if (ret < 0)
+			goto err;
+	}
 
 	/* A session start is what the RME Windows driver sends
 	 * (cap_audio): the trigger pair, the URBs, the arm.  The device
@@ -908,21 +931,11 @@ void babyface_stream_work(struct work_struct *work)
 				    BF_URB_ERR_STOP);
 		if (chip->streaming)
 			babyface_stream_kill(chip);
+		/* The endpoints may be halted, see babyface_stream_start(). */
+		chip->alt_stale = true;
 		babyface_pcm_stop_both(chip, SNDRV_PCM_STATE_XRUN);
 		atomic_set(&chip->urb_err, 0);
 	}
-}
-
-/* Select the bandwidth class.  A failure leaves the interface without
- * usable endpoints: remember it, so that the next hw_params selects the
- * altsetting again even at the rate the driver already holds.
- */
-static int bf_set_alt(struct snd_usb_babyface *chip, unsigned int alt)
-{
-	int ret = usb_set_interface(chip->dev, BF_IFACE, alt);
-
-	chip->alt_stale = ret < 0;
-	return ret;
 }
 
 static const struct snd_pcm_hardware babyface_pcm_hw = {
