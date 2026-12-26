@@ -87,8 +87,8 @@ static void capture_wraps(unsigned int words)
 	char name[64];
 
 	rig_init(&r, SNDRV_PCM_STREAM_CAPTURE, words);
-	/* Five URBs: 160 frames through an 80-frame ring. */
-	for (urb = 0; urb < 5; urb++) {
+	/* Six URBs: 192 frames through an 80-frame ring. */
+	for (urb = 0; urb < 6; urb++) {
 		for (f = 0; f < URB_FRAMES; f++)
 			for (w = 0; w < words; w++) {
 				uint32_t v = sample(frame + f, w);
@@ -111,14 +111,14 @@ static void capture_wraps(unsigned int words)
 	snprintf(name, sizeof(name), "capture %u words: ring content", words);
 	chk(name, bad, 0);
 	snprintf(name, sizeof(name), "capture %u words: hw_ptr", words);
-	chk(name, r.chip.hw_ptr[SNDRV_PCM_STREAM_CAPTURE], 160);
+	chk(name, r.chip.hw_ptr[SNDRV_PCM_STREAM_CAPTURE], 192 % RING_FRAMES);
 	/* Boundaries at 40, 80, 120 and 160: the URBs ending at 64, 96,
-	 * 128 and 160 cross one each.
+	 * 128 and 160 cross one each, and the sixth none.
 	 */
 	snprintf(name, sizeof(name), "capture %u words: periods elapsed", words);
 	chk(name, r.subs.periods_elapsed, 4);
 	snprintf(name, sizeof(name), "capture %u words: resubmitted", words);
-	chk(name, r.urb.submitted, 5);
+	chk(name, r.urb.submitted, 6);
 }
 
 static void playback_wraps(unsigned int words)
@@ -134,7 +134,7 @@ static void playback_wraps(unsigned int words)
 
 			memcpy(r.ring + (f * CHANNELS + w) * 4, &v, 4);
 		}
-	for (urb = 0; urb < 5; urb++) {
+	for (urb = 0; urb < 6; urb++) {
 		memset(r.buf, 0xee, sizeof(r.buf));
 		babyface_complete_out(&r.urb);
 		for (f = 0; f < URB_FRAMES; f++)
@@ -153,7 +153,7 @@ static void playback_wraps(unsigned int words)
 	snprintf(name, sizeof(name), "playback %u words: URB content", words);
 	chk(name, bad, 0);
 	snprintf(name, sizeof(name), "playback %u words: hw_ptr", words);
-	chk(name, r.chip.hw_ptr[SNDRV_PCM_STREAM_PLAYBACK], 160);
+	chk(name, r.chip.hw_ptr[SNDRV_PCM_STREAM_PLAYBACK], 192 % RING_FRAMES);
 	snprintf(name, sizeof(name), "playback %u words: periods elapsed", words);
 	chk(name, r.subs.periods_elapsed, 4);
 }

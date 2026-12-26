@@ -1,7 +1,7 @@
 #!/bin/sh
 # selftests.sh — automated checks for snd-usb-babyface-pro WITHOUT the
-# card: the law selftests (fader/master/display/EQ), the EQ slot and PCM
-# completion selftests, the module build, and checkpatch.  The hardware regress (regress.sh) is separate — it needs
+# card: the law selftests (fader/master/display/EQ), the EQ slot, PCM
+# completion and failed-write selftests, the module build, and checkpatch.  The hardware regress (regress.sh) is separate — it needs
 # the card + a free device.
 #
 # Usage: sh selftests.sh          (from tools/kernel or the repo root)
@@ -14,13 +14,21 @@ echo "== law selftests =="
 # definitions it names out of the driver sources into a header.
 # pcm_selftest runs the URB completion handlers and eq_slot_selftest the EQ
 # controls, which need the kernel stand-ins of pcm_shim.h and eq_shim.h
-# ahead of the extracted code.
-for t in fader_selftest master_selftest disp_selftest eq_selftest eq_slot_selftest pcm_selftest; do
+# ahead of the extracted code.  rollback_selftest compiles the whole control
+# file, with the driver's own header, against ctl_shim.h: the kernel headers
+# it includes are empty files here.
+STUBS=/tmp/babyface-stubs
+mkdir -p $STUBS/linux $STUBS/sound
+sed -n 's/^#include <\(.*\)>.*/\1/p' babyfacepro.h babyfacepro-ctl.c |
+	while read -r h; do : > "$STUBS/$h"; done
+for t in fader_selftest master_selftest disp_selftest eq_selftest eq_slot_selftest pcm_selftest rollback_selftest; do
 	LM=""
 	[ "$t" = eq_selftest ] && LM="-lm"
 	SHIM=""
 	[ "$t" = pcm_selftest ] && SHIM="-include pcm_shim.h"
 	[ "$t" = eq_slot_selftest ] && SHIM="-include eq_shim.h"
+	[ "$t" = rollback_selftest ] &&
+		SHIM="-I$STUBS -include ctl_shim.h -include babyfacepro.h"
 	if python3 extract_laws.py "$t.c" > "/tmp/$t-laws.h" &&
 	   gcc -O2 -Wall -Werror $SHIM -include "/tmp/$t-laws.h" -o "/tmp/$t" "$t.c" $LM &&
 	   "/tmp/$t" > /tmp/$t.out 2>&1; then

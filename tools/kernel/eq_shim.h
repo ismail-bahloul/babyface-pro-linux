@@ -25,7 +25,7 @@ struct mutex { int unused; };
 
 struct device { int unused; };
 struct usb_device { struct device dev; };
-#define dev_err(d, ...)		((void)(d))
+#define dev_err_ratelimited(d, ...)	((void)(d))
 #define dev_info(d, ...)	((void)(d))
 
 static inline void put_unaligned_le32(uint32_t v, uint8_t *p)
