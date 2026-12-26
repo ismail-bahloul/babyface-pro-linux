@@ -521,15 +521,22 @@ static bool babyface_playback_copy(struct snd_usb_babyface *chip,
 	return bf_period_crossed(chip, rt, SNDRV_PCM_STREAM_PLAYBACK, frames);
 }
 
-/* Count a bad URB.  Once BF_URB_ERR_STOP of them are in a row, queue
+static void bf_urb_err_clear(struct snd_usb_babyface *chip)
+{
+	atomic_set(&chip->urb_err[0], 0);
+	atomic_set(&chip->urb_err[1], 0);
+}
+
+/* Count a bad URB, per direction: the good URBs of one direction say nothing
+ * about the other.  Once BF_URB_ERR_STOP of them are in a row, queue
  * stream_work to stop the session and return true: the URB must not be
  * resubmitted.  Some host controllers fail a URB on a broken endpoint
  * at once, without waiting for the bus, and a handler that resubmits
  * regardless can then spin in interrupt context until the work runs.
  */
-static bool babyface_urb_error(struct snd_usb_babyface *chip)
+static bool babyface_urb_error(struct snd_usb_babyface *chip, int dir)
 {
-	if (atomic_inc_return(&chip->urb_err) < BF_URB_ERR_STOP)
+	if (atomic_inc_return(&chip->urb_err[dir]) < BF_URB_ERR_STOP)
 		return false;
 	schedule_work(&chip->stream_work);
 	return true;
@@ -540,12 +547,12 @@ static bool babyface_urb_error(struct snd_usb_babyface *chip)
  * the count has to stand until stream_work has seen it; clearing it
  * here would leave the session running on fewer and fewer URBs.
  */
-static void babyface_urb_ok(struct snd_usb_babyface *chip)
+static void babyface_urb_ok(struct snd_usb_babyface *chip, int dir)
 {
-	int err = atomic_read(&chip->urb_err);
+	int err = atomic_read(&chip->urb_err[dir]);
 
 	while (err && err < BF_URB_ERR_STOP &&
-	       !atomic_try_cmpxchg(&chip->urb_err, &err, 0))
+	       !atomic_try_cmpxchg(&chip->urb_err[dir], &err, 0))
 		;
 }
 
@@ -554,9 +561,9 @@ static void babyface_urb_ok(struct snd_usb_babyface *chip)
  * can leave the session running on fewer and fewer URBs, or on none at
  * all when urbs_active is 2.  Treat it as fatal at once.
  */
-static void babyface_urb_resubmit_failed(struct snd_usb_babyface *chip)
+static void babyface_urb_resubmit_failed(struct snd_usb_babyface *chip, int dir)
 {
-	atomic_set(&chip->urb_err, BF_URB_ERR_STOP);
+	atomic_set(&chip->urb_err[dir], BF_URB_ERR_STOP);
 	schedule_work(&chip->stream_work);
 }
 
@@ -615,11 +622,11 @@ static void babyface_complete_in(struct urb *urb)
 			return;		/* killed, or the device is gone */
 		dev_dbg_ratelimited(&chip->dev->dev, "IN urb status %d\n",
 				    urb->status);
-		if (babyface_urb_error(chip))
+		if (babyface_urb_error(chip, SNDRV_PCM_STREAM_CAPTURE))
 			return;
 		goto resubmit;
 	}
-	babyface_urb_ok(chip);
+	babyface_urb_ok(chip, SNDRV_PCM_STREAM_CAPTURE);
 	scoped_guard(spinlock_irqsave, &chip->lock)
 		chip->in_done = ktime_get();
 
@@ -647,7 +654,7 @@ resubmit:
 	if (ret < 0) {
 		dev_err_ratelimited(&chip->dev->dev,
 				    "IN resubmit failed: %d\n", ret);
-		babyface_urb_resubmit_failed(chip);
+		babyface_urb_resubmit_failed(chip, SNDRV_PCM_STREAM_CAPTURE);
 	}
 }
 
@@ -664,13 +671,13 @@ static void babyface_complete_out(struct urb *urb)
 			return;		/* killed, or the device is gone */
 		dev_dbg_ratelimited(&chip->dev->dev, "OUT urb status %d\n",
 				    urb->status);
-		if (babyface_urb_error(chip)) {
+		if (babyface_urb_error(chip, SNDRV_PCM_STREAM_PLAYBACK)) {
 			bf_out_lost(chip);
 			return;
 		}
 		goto resubmit;
 	}
-	babyface_urb_ok(chip);
+	babyface_urb_ok(chip, SNDRV_PCM_STREAM_PLAYBACK);
 
 	scoped_guard(rcu) {
 		subs = rcu_dereference(chip->subs[SNDRV_PCM_STREAM_PLAYBACK]);
@@ -702,7 +709,7 @@ resubmit:
 		dev_err_ratelimited(&chip->dev->dev,
 				    "OUT resubmit failed: %d\n", ret);
 		bf_out_lost(chip);
-		babyface_urb_resubmit_failed(chip);
+		babyface_urb_resubmit_failed(chip, SNDRV_PCM_STREAM_PLAYBACK);
 	}
 }
 
@@ -724,7 +731,7 @@ void babyface_stream_kill(struct snd_usb_babyface *chip)
 	/* Errors of the session that is gone, such as one counted by a
 	 * handler that raced the kill, must not stop the next one.
 	 */
-	atomic_set(&chip->urb_err, 0);
+	bf_urb_err_clear(chip);
 	chip->stream_stopped = ktime_get();
 }
 
@@ -863,7 +870,7 @@ static int babyface_stream_start(struct snd_usb_babyface *chip)
 	/* A count left over from the previous session would stop this one
 	 * as soon as a URB errors, or through a stream_work still queued.
 	 */
-	atomic_set(&chip->urb_err, 0);
+	bf_urb_err_clear(chip);
 	/* Mark the session live before the first URB goes out, not once the
 	 * state is restored: the URBs complete while the vendor writes below
 	 * are still running, and ->streaming is what says the session is
@@ -925,7 +932,8 @@ void babyface_stream_work(struct work_struct *work)
 
 	guard(mutex)(&chip->mutex);
 	if (!chip->shutdown &&
-	    atomic_read(&chip->urb_err) >= BF_URB_ERR_STOP) {
+	    (atomic_read(&chip->urb_err[0]) >= BF_URB_ERR_STOP ||
+	     atomic_read(&chip->urb_err[1]) >= BF_URB_ERR_STOP)) {
 		dev_err_ratelimited(&chip->dev->dev,
 				    "stream error: %d consecutive bad URBs, stopping (apps re-arm)\n",
 				    BF_URB_ERR_STOP);
@@ -934,7 +942,7 @@ void babyface_stream_work(struct work_struct *work)
 		/* The endpoints may be halted, see babyface_stream_start(). */
 		chip->alt_stale = true;
 		babyface_pcm_stop_both(chip, SNDRV_PCM_STATE_XRUN);
-		atomic_set(&chip->urb_err, 0);
+		bf_urb_err_clear(chip);
 	}
 }
 
@@ -1780,7 +1788,7 @@ static int babyface_probe(struct usb_interface *intf,
 	chip->panel_poll_ms = clamp(panel_poll_ms, 10, 1000);
 	mutex_init(&chip->mutex);
 	spin_lock_init(&chip->lock);
-	atomic_set(&chip->urb_err, 0);
+	bf_urb_err_clear(chip);
 	INIT_WORK(&chip->stream_work, babyface_stream_work);
 	INIT_DELAYED_WORK(&chip->panel_work, babyface_panel_work);
 

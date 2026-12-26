@@ -13,6 +13,8 @@
   when the control is off: another host may have left it on.
 - After a failed change of sample rate or a stalled USB endpoint, the next
   stream sets the unit up again instead of staying without sound.
+- USB errors on the recording side alone now restart the stream. The good
+  playback transfers hid them, and the recording froze, then failed.
 - A failed EQ upload at resume no longer leaves the front panel dead until the
   next resume.
 - The MIX wheel of the front panel goes on from the level a mixer application
