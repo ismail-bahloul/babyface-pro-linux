@@ -4,13 +4,16 @@
  * directions at every frame size, the silence sent when nothing plays,
  * and the error handling: a run of bad URBs stops the session, a good
  * one in between resets the count, a killed URB is neither counted nor
- * resubmitted, and a failed resubmit is fatal at once.
+ * resubmitted, and a failed resubmit is fatal at once.  It also checks the
+ * URB size and count chosen for a period, at every rate.
  *
  * The functions are the driver's, pulled out of babyfacepro.c by
  * extract_laws.py against the kernel stand-ins in pcm_shim.h - run
  * through selftests.sh.
  *
  * laws: babyface_complete_in babyface_complete_out BF_URB_ERR_STOP
+ * bf_queue_start bf_capture_start babyface_pcm_ack
+ * bf_rates bf_urb_frames bf_urb_count bf_session_period bf_delay
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,6 +37,7 @@ static const unsigned int frame_words[] = { 14, 10, 8 };
 
 #define CHANNELS	12
 #define RING_FRAMES	80	/* not a multiple of the URB size: wraps mid-URB */
+#define RING_MAX	120	/* the longest of the tests */
 #define PERIOD		40
 #define URB_FRAMES	32
 
@@ -43,7 +47,7 @@ struct rig {
 	struct snd_pcm_runtime rt;
 	struct snd_pcm_substream subs;
 	struct urb urb;
-	u8 ring[RING_FRAMES * CHANNELS * 4];
+	u8 ring[RING_MAX * CHANNELS * 4];
 	u8 buf[URB_FRAMES * 14 * 4];
 };
 
@@ -60,6 +64,8 @@ static void rig_init(struct rig *r, int dir, unsigned int words)
 	r->subs.runtime = &r->rt;
 	r->subs.running = true;
 	r->chip.subs[dir] = &r->subs;
+	r->chip.urb_frames = URB_FRAMES;
+	r->chip.urbs_active = 1;
 	r->urb.context = &r->chip;
 	r->urb.transfer_buffer = r->buf;
 	r->urb.transfer_buffer_length = URB_FRAMES * r->chip.frame_bytes;
@@ -295,6 +301,333 @@ static void short_capture(void)
 	chk("IN completion stamps in_done", r.chip.in_done != 0, 1);
 }
 
+/* The URBs of a session, as hw_params sets them up. */
+static unsigned int session(struct snd_usb_babyface *chip,
+			    const struct bf_rate *r, unsigned int period)
+{
+	chip->urb_frames = bf_urb_frames(chip, r, period);
+	if (!chip->urb_frames)
+		return 0;
+	chip->urbs_active = bf_urb_count(chip, r, period, chip->urb_frames);
+	return chip->urb_frames * chip->urbs_active;
+}
+
+static void session_urbs(void)
+{
+	static const struct {
+		unsigned int rate, period, urb, count;
+	} want[] = {
+		{ 48000, 32, 16, 4 }, { 48000, 48, 16, 6 },
+		{ 48000, 64, 16, 8 }, { 48000, 100, 16, 8 },
+		{ 48000, 128, 32, 8 }, { 48000, 256, 32, 8 },
+		{ 48000, 1024, 32, 8 }, { 96000, 32, 32, 2 },
+		{ 96000, 64, 32, 4 }, { 96000, 128, 32, 8 },
+		{ 96000, 256, 64, 8 }, { 192000, 32, 32, 2 },
+		{ 192000, 128, 64, 4 }, { 192000, 256, 64, 8 },
+		{ 192000, 1024, 128, 8 },
+	};
+	static const struct {
+		unsigned int hi, lo, nurbs;
+	} params[] = {
+		{ 256, 32, 8 }, { 256, 8, 16 }, { 64, 32, 8 }, { 32, 32, 8 },
+		{ 256, 32, 2 }, { 1024, 256, 8 }, { 256, 32, 1 }, { 24, 8, 3 },
+	};
+	struct snd_usb_babyface chip = { 0 };
+	unsigned int i, k, p, bad = 0;
+	char name[64];
+
+	chip.frames_per_urb = 256;
+	chip.urb_frames_min = 32;
+	chip.nurbs = 8;
+	for (i = 0; i < ARRAY_SIZE(want); i++) {
+		for (k = 0; bf_rates[k].rate != want[i].rate; k++)
+			;
+		session(&chip, &bf_rates[k], want[i].period);
+		snprintf(name, sizeof(name), "%u Hz period %u: URB frames",
+			 want[i].rate, want[i].period);
+		chk(name, chip.urb_frames, want[i].urb);
+		snprintf(name, sizeof(name), "%u Hz period %u: URBs in flight",
+			 want[i].rate, want[i].period);
+		chk(name, chip.urbs_active, want[i].count);
+	}
+
+	/* Whatever the module parameters: whole packets, no longer than the
+	 * period, and never more queued than two periods.
+	 */
+	for (k = 0; k < ARRAY_SIZE(params); k++) {
+		chip.frames_per_urb = params[k].hi;
+		chip.urb_frames_min = params[k].lo;
+		chip.nurbs = max(params[k].nurbs, 2u);
+		for (i = 0; i < ARRAY_SIZE(bf_rates); i++)
+			for (p = 8; p <= 8192; p++) {
+				unsigned int q = session(&chip, &bf_rates[i], p);
+
+				if (!q)
+					continue;
+				if (chip.urb_frames % bf_rates[i].min_fpu ||
+				    chip.urb_frames > p || q > 2 * p ||
+				    chip.urb_frames > chip.frames_per_urb ||
+				    chip.urbs_active < 2 ||
+				    chip.urbs_active > chip.nurbs ||
+				    bf_session_period(&chip) > p)
+					bad++;
+			}
+	}
+	chk("any module parameters: sessions out of bounds", bad, 0);
+}
+
+/* A device playing a queue of URBs, and an application writing to it. */
+#define Q_URBS		6
+#define Q_FRAMES	16
+#define Q_RING		RING_MAX	/* wraps inside a URB */
+#define Q_WORDS		14
+
+struct queue {
+	struct rig r;
+	struct urb urbs[Q_URBS];
+	u8 bufs[Q_URBS][Q_FRAMES * Q_WORDS * 4];
+	void *buf_out[Q_URBS];
+	struct snd_pcm_mmap_status status;
+	struct snd_pcm_mmap_control control;
+	unsigned int head;		/* the URB the device sends next */
+	unsigned long written;		/* frames the application wrote */
+	unsigned long start, heard;	/* first and next frame expected */
+	unsigned int silent, bad;
+};
+
+static void queue_init(struct queue *q, bool free_running)
+{
+	unsigned int i;
+
+	memset(q, 0, sizeof(*q));
+	rig_init(&q->r, SNDRV_PCM_STREAM_PLAYBACK, Q_WORDS);
+	q->r.chip.urb_frames = Q_FRAMES;
+	q->r.chip.urbs_active = Q_URBS;
+	q->r.chip.buf_out = q->buf_out;
+	q->r.subs.running = false;
+	q->r.subs.private_data = &q->r.chip;
+	q->r.rt.buffer_size = Q_RING;
+	q->r.rt.boundary = Q_RING * 4;	/* wraps soon */
+	q->r.rt.stop_threshold = free_running ? q->r.rt.boundary : Q_RING;
+	q->r.rt.status = &q->status;
+	q->r.rt.control = &q->control;
+	for (i = 0; i < Q_URBS; i++) {
+		q->urbs[i].context = &q->r.chip;
+		q->urbs[i].transfer_buffer = q->bufs[i];
+		q->urbs[i].transfer_buffer_length = sizeof(q->bufs[i]);
+		q->buf_out[i] = q->bufs[i];
+	}
+}
+
+static void queue_write(struct queue *q, unsigned int frames)
+{
+	unsigned int w;
+
+	for (; frames; frames--, q->written++)
+		for (w = 0; w < CHANNELS; w++) {
+			uint32_t v = sample(q->written + 1, w);
+
+			memcpy(q->r.ring + ((q->written % Q_RING) * CHANNELS + w) * 4,
+			       &v, 4);
+		}
+	q->control.appl_ptr = q->written % q->r.rt.boundary;
+	babyface_pcm_ack(&q->r.subs);
+}
+
+/* The device sends the URB at the head: check what it carries. */
+static void queue_send(struct queue *q)
+{
+	const u8 *buf = q->bufs[q->head];
+	unsigned int f;
+
+	for (f = 0; f < Q_FRAMES; f++) {
+		uint32_t v = word_at(buf, f * Q_WORDS);
+
+		if (!v)
+			q->silent++;
+		else if (v == sample(q->heard + 1, 0))
+			q->heard++;
+		else
+			q->bad++;
+	}
+	babyface_complete_out(&q->urbs[q->head]);
+	q->head = (q->head + 1) % Q_URBS;
+}
+
+static void queue_begin(struct queue *q)
+{
+	q->r.subs.running = true;
+	bf_queue_start(&q->r.chip, &q->r.rt);
+}
+
+static void late_queue(void)
+{
+	static struct queue q;
+	unsigned int i, silent;
+
+	/* Two URBs into the session, an application with 40 frames written
+	 * starts: they play right after the URB being sent.
+	 */
+	queue_init(&q, false);
+	queue_send(&q);
+	queue_send(&q);
+	queue_write(&q, 40);
+	queue_begin(&q);
+	q.silent = 0;
+	queue_send(&q);
+	chk("late queue: silence before the first frame", q.silent, Q_FRAMES);
+	chk("late queue: pointer waits for the first frame",
+	    q.r.chip.hw_ptr[0], 0);
+	queue_send(&q);
+	chk("late queue: first URB played", q.heard, Q_FRAMES);
+	chk("late queue: pointer follows what was sent",
+	    q.r.chip.hw_ptr[0], Q_FRAMES);
+	/* 24 frames left, less than the queue holds: written frames go to
+	 * the URBs in flight, in odd steps, across the ring and the boundary.
+	 */
+	for (i = 0; i < 400; i++) {
+		queue_write(&q, 5);
+		queue_write(&q, 11);
+		queue_send(&q);
+	}
+	chk("late queue: frames in order", q.bad, 0);
+	chk("late queue: no hole", q.silent, Q_FRAMES);
+	chk("late queue: every frame sent", q.heard, 401 * Q_FRAMES);
+	chk("late queue: pointer", q.r.chip.hw_ptr[0], q.heard % Q_RING);
+	chk("late queue: periods elapsed", q.r.subs.periods_elapsed,
+	    401 * Q_FRAMES / PERIOD);
+
+	/* The application stops writing: silence, not the old ring. */
+	silent = q.silent;
+	for (i = 0; i < Q_URBS + 2; i++)
+		queue_send(&q);
+	chk("late queue: the rest is played", q.heard, q.written);
+	chk("late queue: then silence", q.silent - silent,
+	    (Q_URBS + 2) * Q_FRAMES - 24);
+	chk("late queue: nothing stale", q.bad, 0);
+
+	/* A rewind takes nothing back and copies nothing. */
+	q.control.appl_ptr -= 8;
+	babyface_pcm_ack(&q.r.subs);
+	chk("late queue: rewind seen", q.r.chip.appl_seen,
+	    q.control.appl_ptr);
+
+	/* Stopped: silence, and the pointer rests. */
+	q.r.subs.running = false;
+	i = q.r.chip.hw_ptr[0];
+	for (silent = 0; silent < Q_URBS; silent++)
+		queue_send(&q);
+	q.silent = 0;
+	queue_send(&q);
+	chk("late queue: silent once stopped", q.silent, Q_FRAMES);
+	chk("late queue: pointer rests once stopped", q.r.chip.hw_ptr[0], i);
+
+	/* A stream that runs free is read a whole queue ahead. */
+	queue_init(&q, true);
+	queue_write(&q, Q_RING);
+	queue_begin(&q);
+	for (i = 0; i < Q_URBS; i++)
+		queue_send(&q);
+	chk("free-running: the queue plays out first", q.silent,
+	    Q_URBS * Q_FRAMES);
+	chk("free-running: pointer moves at once", q.r.chip.hw_ptr[0],
+	    Q_URBS * Q_FRAMES);
+	queue_send(&q);
+	chk("free-running: then the ring", q.heard, Q_FRAMES);
+	chk("free-running: in order", q.bad, 0);
+}
+
+/* Linked streams started at any moment: playback's first URB, then capture's
+ * one URB later, whichever of the two directions completed last.
+ */
+static void capture_start(void)
+{
+	struct rig r;
+	unsigned int in, out, i, n, bad = 0;
+
+	for (out = 0; out < 40; out++)
+		for (in = out; in <= out + 1; in++) {
+			rig_init(&r, SNDRV_PCM_STREAM_CAPTURE, CHANNELS);
+			r.subs.running = false;
+			for (i = 0; i < in; i++)
+				babyface_complete_in(&r.urb);
+			r.chip.urbs_done[SNDRV_PCM_STREAM_PLAYBACK] = out;
+			r.subs.running = true;
+			bf_capture_start(&r.chip);
+			/* Playback's first URB is number out + 1. */
+			for (n = in; !r.chip.hw_ptr[1] && n < out + 9; n++)
+				babyface_complete_in(&r.urb);
+			if (n - 1 != out + 2 || r.chip.hw_ptr[1] != URB_FRAMES)
+				bad++;
+		}
+	chk("capture starts one URB after playback", bad, 0);
+
+	/* A failed URB counts, and brings nothing. */
+	rig_init(&r, SNDRV_PCM_STREAM_CAPTURE, CHANNELS);
+	bf_capture_start(&r.chip);
+	r.urb.status = -EPROTO;
+	babyface_complete_in(&r.urb);
+	r.urb.status = 0;
+	babyface_complete_in(&r.urb);
+	chk("capture start: a failed URB is one of those dropped",
+	    r.chip.hw_ptr[1], 0);
+	babyface_complete_in(&r.urb);
+	chk("capture start: then the frames come", r.chip.hw_ptr[1],
+	    URB_FRAMES);
+	r.urb.status = -EPROTO;
+	babyface_complete_in(&r.urb);
+	chk("capture: a failed URB moves nothing", r.chip.hw_ptr[1],
+	    URB_FRAMES);
+}
+
+/* The delays move smoothly, whenever an application reads them: also between
+ * an IN completion and that of the OUT URB of the same number, a little later.
+ */
+static void delays(void)
+{
+	static struct queue q;
+	struct snd_usb_babyface *chip = &q.r.chip;
+	struct urb in = { .context = chip, .transfer_buffer = q.r.buf };
+	const long long us = 1000, urb = 16 * 1000000LL / 48;
+	struct snd_pcm_substream cap = q.r.subs;
+	unsigned int bad = 0, i;
+	long base = 0, d;
+
+	queue_init(&q, false);
+	q.r.rt.rate = 48000;
+	chip->alt = 1;
+	cap = q.r.subs;
+	cap.stream = SNDRV_PCM_STREAM_CAPTURE;
+	in.actual_length = Q_FRAMES * Q_WORDS * 4;
+	queue_begin(&q);
+	for (i = 0; i < 200; i++) {
+		long long t = 1 + i * urb, at;
+		bool out = false;
+
+		shim_now = t;
+		babyface_complete_in(&in);
+		for (at = 0; at < urb; at += 20 * us) {
+			shim_now = t + at;
+			if (at >= 120 * us && !out) {
+				queue_send(&q);
+				out = true;
+			}
+			/* Where playback's hw_ptr is heard, in session time. */
+			d = bf_delay(chip, &q.r.subs) -
+			    (long)(chip->urbs_done[0] * Q_FRAMES) +
+			    (long)((t + at - 1) * 48 / 1000000);
+			if (!i && !at)
+				base = d;
+			if (labs(d - base) > 1)
+				bad++;
+			if (labs(bf_delay(chip, &cap) - 16 -
+				 (long)(at * 48 / 1000000)) > 1)
+				bad++;
+		}
+	}
+	chk("delays: a jump between two reads", bad, 0);
+}
+
 int main(void)
 {
 	unsigned int i;
@@ -308,6 +641,10 @@ int main(void)
 	killed_urbs();
 	resubmit_failure();
 	short_capture();
+	late_queue();
+	capture_start();
+	delays();
+	session_urbs();
 	if (fails) {
 		printf("%d FAILED\n", fails);
 		return 1;

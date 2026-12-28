@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+typedef unsigned long snd_pcm_uframes_t;
 typedef uint8_t u8;
 typedef uint16_t u16;
 typedef uint32_t u32;

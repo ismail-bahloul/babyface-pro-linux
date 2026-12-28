@@ -477,48 +477,117 @@ static bool babyface_capture_copy(struct snd_usb_babyface *chip,
 	return bf_period_crossed(chip, rt, SNDRV_PCM_STREAM_CAPTURE, frames);
 }
 
-static bool babyface_playback_copy(struct snd_usb_babyface *chip,
-				   struct snd_pcm_substream *subs,
-				   u8 *data, unsigned int frames)
+/* Copy frames of the ring, from ring position @pos, into an OUT URB. */
+static void bf_ring_to_urb(struct snd_usb_babyface *chip,
+			   struct snd_pcm_runtime *rt, u8 *data,
+			   unsigned int pos, unsigned int frames)
 {
-	struct snd_pcm_runtime *rt = subs->runtime;
-	unsigned int buf_frames = rt->buffer_size;
 	unsigned int words = chip->frame_bytes / 4;
-	unsigned int chans = rt->channels;
-	unsigned int copy = min(chans, words) * 4;
-	unsigned int pos, f;
-	const u8 *src;
+	unsigned int copy = min(rt->channels, words) * 4;
+	unsigned int f;
 
-	guard(spinlock)(&chip->lock);
-	/* Copy the ring as it is and move the pointer on by the whole URB,
-	 * as a DMA engine reading the buffer would: the device plays every
-	 * frame of the URB.  Whether the application has written them is
-	 * the PCM core's business.  It stops the stream on an underrun when
-	 * the pointer passes appl_ptr, and an application that lets the
-	 * stream run free (a stop threshold at the boundary, as dmix sets
-	 * on the hardware PCM it opens) relies on the pointer moving with
-	 * the device.
-	 */
-	pos = chip->hw_ptr[SNDRV_PCM_STREAM_PLAYBACK];
 	for (f = 0; f < frames; f++) {
-		u8 *frame = data + f * chip->frame_bytes;
-
-		src = rt->dma_area + frames_to_bytes(rt, pos);
 		/* App ch n feeds the device word n: PB1-6 are words 0-11,
 		 * and channels 13/14 (words 12/13) the FX return at 44.1/48
-		 * kHz, mixed in only while Host FX Switch is on.  The app's 24 valid bits are already
-		 * left-justified (bits 31-8), so the words go over as they
-		 * are.  At 96/192 kHz the frame is shorter - the extra app
-		 * channels are dropped.
+		 * kHz, mixed in only while Host FX Switch is on.  The app's
+		 * 24 valid bits are already left-justified (bits 31-8), so
+		 * the words go over as they are.  At 96/192 kHz the frame is
+		 * shorter - the extra app channels are dropped.
 		 */
-		memcpy(frame, src, copy);
-		memset(frame + copy, 0, words * 4 - copy);
+		memcpy(data, rt->dma_area + frames_to_bytes(rt, pos), copy);
+		memset(data + copy, 0, words * 4 - copy);
+		data += chip->frame_bytes;
 		pos++;
-		if (pos >= buf_frames)
+		if (pos >= rt->buffer_size)
 			pos = 0;
 	}
-	chip->hw_ptr[SNDRV_PCM_STREAM_PLAYBACK] = pos;
-	return bf_period_crossed(chip, rt, SNDRV_PCM_STREAM_PLAYBACK, frames);
+}
+
+/* How many of the @max frames from @ptr the application has written, when
+ * its pointer is at @appl.  Both run up to the boundary, as appl_ptr.
+ */
+static unsigned int bf_frames_written(struct snd_pcm_runtime *rt,
+				      snd_pcm_uframes_t appl,
+				      snd_pcm_uframes_t ptr, unsigned int max)
+{
+	snd_pcm_uframes_t n = appl - ptr;
+
+	if (appl < ptr)
+		n += rt->boundary;
+	/* Further ahead than the ring is long: @appl is behind @ptr. */
+	return n > rt->buffer_size ? 0 : min(n, max);
+}
+
+/* Give an OUT URB the next frames of the ring, and silence for those the
+ * application has not written yet: bf_queue_update() brings them.  Caller
+ * holds chip->lock.
+ */
+static void bf_queue_fill(struct snd_usb_babyface *chip,
+			  struct snd_pcm_runtime *rt, unsigned int i, u8 *data)
+{
+	unsigned int written = bf_frames_written(rt, chip->appl_seen,
+						 chip->fill_ptr,
+						 chip->urb_frames);
+
+	bf_ring_to_urb(chip, rt, data, chip->fill_ptr % rt->buffer_size,
+		       written);
+	memset(data + written * chip->frame_bytes, 0,
+	       (chip->urb_frames - written) * chip->frame_bytes);
+	chip->out_slot[i].ptr = chip->fill_ptr;
+	chip->out_slot[i].fed = true;
+	chip->fill_ptr += chip->urb_frames;
+	if (chip->fill_ptr >= rt->boundary)
+		chip->fill_ptr -= rt->boundary;
+}
+
+/* The application has moved its pointer to @appl: copy what it wrote to the
+ * URBs in flight that stand for those frames.  Caller holds chip->lock.
+ */
+static void bf_queue_update(struct snd_usb_babyface *chip,
+			    struct snd_pcm_runtime *rt, snd_pcm_uframes_t appl)
+{
+	unsigned int i, had, has;
+
+	for (i = 0; i < chip->urbs_active; i++) {
+		const struct bf_out_slot *slot = &chip->out_slot[i];
+
+		if (!slot->fed)
+			continue;
+		had = bf_frames_written(rt, chip->appl_seen, slot->ptr,
+					chip->urb_frames);
+		has = bf_frames_written(rt, appl, slot->ptr, chip->urb_frames);
+		if (has > had)
+			bf_ring_to_urb(chip, rt, (u8 *)chip->buf_out[i] +
+				       had * chip->frame_bytes,
+				       (slot->ptr + had) % rt->buffer_size,
+				       has - had);
+	}
+	chip->appl_seen = appl;
+}
+
+/* Playback starts: the silent URBs in flight take the start of the ring,
+ * all but the one that is being sent.  Caller holds chip->lock.
+ */
+static void bf_queue_start(struct snd_usb_babyface *chip,
+			   struct snd_pcm_runtime *rt)
+{
+	unsigned int n, i;
+
+	for (i = 0; i < chip->urbs_active; i++)
+		chip->out_slot[i].fed = false;
+	/* An application that lets the stream run free (a stop threshold at
+	 * the boundary, as dmix sets on the hardware PCM it opens) does not
+	 * tell how far it has written.
+	 */
+	chip->late = rt->stop_threshold < rt->boundary;
+	if (!chip->late)
+		return;
+	chip->fill_ptr = rt->status->hw_ptr;
+	chip->appl_seen = rt->control->appl_ptr;
+	for (n = 1; n < chip->urbs_active; n++) {
+		i = (chip->out_head + n) % chip->urbs_active;
+		bf_queue_fill(chip, rt, i, chip->buf_out[i]);
+	}
 }
 
 static void bf_urb_err_clear(struct snd_usb_babyface *chip)
@@ -575,8 +644,32 @@ static void bf_out_lost(struct snd_usb_babyface *chip)
 		chip->out_inflight--;
 }
 
+/* Capture starts: choose the IN URB that brings its first frames.
+ *
+ * The URBs of a session complete in pairs: OUT number k 0.13 ms after IN
+ * number k at 44.1 and 48 kHz (measured on a Babyface Pro FS, 2026-12-28).
+ * Playback starts with the OUT URB after the one being sent.  Capture
+ * started at once would be one or two URBs ahead of it, depending on the
+ * moment, and an application that keeps the two streams a fixed number of
+ * frames apart would carry that as latency for as long as it runs.
+ * Starting one IN URB after playback's first OUT URB, both pointers stand
+ * at the same frame when a capture period ends.
+ *
+ * Streams that start linked do so under their common stream lock, which
+ * the completions take before they count: both see the same counts.
+ * Caller holds chip->lock.
+ */
+static void bf_capture_start(struct snd_usb_babyface *chip)
+{
+	int skip = chip->urbs_done[SNDRV_PCM_STREAM_PLAYBACK] + 2 -
+		   chip->urbs_done[SNDRV_PCM_STREAM_CAPTURE];
+
+	chip->capture_skip = clamp(skip, 0, 3);
+}
+
 /* The frames of a completed IN URB go to the capture substream if it
- * runs; true when that crossed a period boundary.
+ * runs; true when that crossed a period boundary.  Called without a
+ * substream, and for a URB that failed, to keep the count.
  */
 static bool babyface_capture_urb(struct snd_usb_babyface *chip,
 				 struct snd_pcm_substream *subs,
@@ -584,8 +677,16 @@ static bool babyface_capture_urb(struct snd_usb_babyface *chip,
 {
 	unsigned int frames;
 
-	guard(pcm_stream_lock_irqsave)(subs);
-	if (!snd_pcm_running(subs))
+	scoped_guard(spinlock_irqsave, &chip->lock) {
+		chip->urbs_done[SNDRV_PCM_STREAM_CAPTURE]++;
+		if (!subs || !snd_pcm_running(subs))
+			return false;
+		if (chip->capture_skip) {
+			chip->capture_skip--;
+			return false;
+		}
+	}
+	if (urb->status < 0)
 		return false;
 	frames = urb->actual_length / chip->frame_bytes;
 	if (!frames)
@@ -593,27 +694,55 @@ static bool babyface_capture_urb(struct snd_usb_babyface *chip,
 	return babyface_capture_copy(chip, subs, urb->transfer_buffer, frames);
 }
 
-/* The playback substream, if it runs, fills a completed OUT URB: *fed
- * says whether it did, and the return value whether that crossed a
- * period boundary.
+/* The OUT URB at the head of the queue has completed and goes back to its
+ * end: with audio if the playback substream runs, with silence otherwise
+ * (no substream, or one that is set up but stopped, e.g. between an xrun
+ * and the restart).  Returns true when a period boundary was crossed.
+ *
+ * The pointer moves on by whole URBs, whatever the application has
+ * written: an underrun is the PCM core's business, which stops the stream
+ * when the pointer passes appl_ptr.  It moves when a URB has been sent, or,
+ * for a stream that runs free, when the ring is read: that application
+ * writes ahead of the pointer without telling, as for a DMA engine.
  */
 static bool babyface_playback_urb(struct snd_usb_babyface *chip,
 				  struct snd_pcm_substream *subs,
-				  struct urb *urb, bool *fed)
+				  struct urb *urb)
 {
-	guard(pcm_stream_lock_irqsave)(subs);
-	if (!snd_pcm_running(subs))
+	unsigned int frames = urb->transfer_buffer_length / chip->frame_bytes;
+	unsigned int i, pos;
+	bool played;
+
+	guard(spinlock_irqsave)(&chip->lock);
+	chip->urbs_done[SNDRV_PCM_STREAM_PLAYBACK]++;
+	i = chip->out_head;
+	chip->out_head = (i + 1) % chip->urbs_active;
+	played = chip->out_slot[i].fed;
+	chip->out_slot[i].fed = false;
+	if (!subs || !snd_pcm_running(subs)) {
+		memset(urb->transfer_buffer, 0, urb->transfer_buffer_length);
 		return false;
-	*fed = true;
-	return babyface_playback_copy(chip, subs, urb->transfer_buffer,
-				      urb->transfer_buffer_length /
-				      chip->frame_bytes);
+	}
+	pos = chip->hw_ptr[SNDRV_PCM_STREAM_PLAYBACK];
+	if (chip->late) {
+		bf_queue_fill(chip, subs->runtime, i, urb->transfer_buffer);
+		if (!played)
+			return false;
+	} else {
+		bf_ring_to_urb(chip, subs->runtime, urb->transfer_buffer, pos,
+			       frames);
+	}
+	chip->hw_ptr[SNDRV_PCM_STREAM_PLAYBACK] =
+		(pos + frames) % subs->runtime->buffer_size;
+	return bf_period_crossed(chip, subs->runtime,
+				 SNDRV_PCM_STREAM_PLAYBACK, frames);
 }
 
 static void babyface_complete_in(struct urb *urb)
 {
 	struct snd_usb_babyface *chip = urb->context;
 	struct snd_pcm_substream *subs;
+	bool elapsed;
 	int ret;
 
 	if (urb->status < 0) {
@@ -624,21 +753,26 @@ static void babyface_complete_in(struct urb *urb)
 				    urb->status);
 		if (babyface_urb_error(chip, SNDRV_PCM_STREAM_CAPTURE))
 			return;
-		goto resubmit;
+	} else {
+		babyface_urb_ok(chip, SNDRV_PCM_STREAM_CAPTURE);
+		scoped_guard(spinlock_irqsave, &chip->lock)
+			chip->in_done = ktime_get();
 	}
-	babyface_urb_ok(chip, SNDRV_PCM_STREAM_CAPTURE);
-	scoped_guard(spinlock_irqsave, &chip->lock)
-		chip->in_done = ktime_get();
 
 	/* The session outlives a substream that is closed while the other
 	 * direction still runs: close() waits out this RCU section.
 	 */
 	scoped_guard(rcu) {
 		subs = rcu_dereference(chip->subs[SNDRV_PCM_STREAM_CAPTURE]);
-		if (subs && babyface_capture_urb(chip, subs, urb))
-			snd_pcm_period_elapsed(subs);
+		if (subs) {
+			scoped_guard(pcm_stream_lock_irqsave, subs)
+				elapsed = babyface_capture_urb(chip, subs, urb);
+			if (elapsed)
+				snd_pcm_period_elapsed(subs);
+		} else {
+			babyface_capture_urb(chip, NULL, urb);
+		}
 	}
-resubmit:
 	/* The session is being stopped: babyface_stream_kill() clears
 	 * ->streaming before it kills the URBs.  A resubmit now would only
 	 * fail against the kill and be counted as a stream error.
@@ -662,7 +796,7 @@ static void babyface_complete_out(struct urb *urb)
 {
 	struct snd_usb_babyface *chip = urb->context;
 	struct snd_pcm_substream *subs;
-	bool fed = false;
+	bool elapsed;
 	int ret;
 
 	if (urb->status < 0) {
@@ -675,22 +809,21 @@ static void babyface_complete_out(struct urb *urb)
 			bf_out_lost(chip);
 			return;
 		}
-		goto resubmit;
+	} else {
+		babyface_urb_ok(chip, SNDRV_PCM_STREAM_PLAYBACK);
 	}
-	babyface_urb_ok(chip, SNDRV_PCM_STREAM_PLAYBACK);
 
 	scoped_guard(rcu) {
 		subs = rcu_dereference(chip->subs[SNDRV_PCM_STREAM_PLAYBACK]);
-		if (subs && babyface_playback_urb(chip, subs, urb, &fed))
-			snd_pcm_period_elapsed(subs);
+		if (subs) {
+			scoped_guard(pcm_stream_lock_irqsave, subs)
+				elapsed = babyface_playback_urb(chip, subs, urb);
+			if (elapsed)
+				snd_pcm_period_elapsed(subs);
+		} else {
+			babyface_playback_urb(chip, NULL, urb);
+		}
 	}
-	/* Nothing playing (no substream, or one that is set up but stopped,
-	 * e.g. between an xrun and the restart): send silence, not the
-	 * audio this URB carried last time round.
-	 */
-	if (!fed)
-		memset(urb->transfer_buffer, 0, urb->transfer_buffer_length);
-resubmit:
 	/* The session is being stopped: babyface_stream_kill() clears
 	 * ->streaming before it kills the URBs.  A resubmit now would only
 	 * fail against the kill and be counted as a stream error.
@@ -878,6 +1011,9 @@ static int babyface_stream_start(struct snd_usb_babyface *chip)
 	 */
 	scoped_guard(spinlock_irq, &chip->lock) {
 		chip->out_inflight = chip->urbs_active;
+		chip->out_head = 0;
+		memset(chip->out_slot, 0, sizeof(chip->out_slot));
+		memset(chip->urbs_done, 0, sizeof(chip->urbs_done));
 		chip->in_done = ktime_get();
 	}
 	/* Pairs with the smp_load_acquire() in trigger START: who sees the
@@ -968,60 +1104,68 @@ static const struct snd_pcm_hardware babyface_pcm_hw = {
 	.periods_max = 16,
 };
 
-/* The period of the direction that set the session up, in whole URBs:
- * half the URBs in flight, rounded up.  The other direction's period may
- * not be shorter.  Caller holds chip->mutex.
+/* The shortest period that fits the running session: half the URBs in
+ * flight, rounded up.  A buffer holds two periods at least, so from this
+ * period up neither direction has more queued than its own buffer.  Caller
+ * holds chip->mutex.
  */
 static unsigned int bf_session_period(struct snd_usb_babyface *chip)
 {
 	return chip->urb_frames * DIV_ROUND_UP(chip->urbs_active, 2);
 }
 
-/* Does this session split its period into two URBs?  Then the queue is
- * three URBs, one and a half periods, instead of four URBs, two periods:
- * the round trip is half a period shorter for each of playback and
- * capture's share of it (64 frames at a 128 period, 128 at 256).  It is
- * done for the periods that were soaked for 10 minutes without an
- * xrun (128 and 256 frames at 48 kHz, 12 channels, mmap, real-time
- * priority), and for other rates only while a URB lasts at least 1.33 ms,
- * the length of those.  Below that the URB is already near its floor.
- * Not with module parameters that already cut the period into several URBs
- * or leave no room for three: nurbs would then hold less than two periods.
+/* The smallest period a rate allows: at least urb_frames_min, and a whole
+ * number of that rate's packets.  0 when the
+ * module parameters leave no URB size for the rate (frames_per_urb below
+ * its packet).
  */
-static bool bf_split_period(struct snd_usb_babyface *chip,
-			    const struct bf_rate *r, unsigned int period)
+static unsigned int bf_rate_period_floor(struct snd_usb_babyface *chip,
+					 const struct bf_rate *r)
 {
-	return period >= 128 && period <= 256 &&
-	       (period / 2) * 750 >= r->rate &&
-	       period <= rounddown(chip->frames_per_urb, r->min_fpu) &&
-	       chip->nurbs >= 3;
+	unsigned int hi = rounddown(chip->frames_per_urb, r->min_fpu);
+	unsigned int lo = roundup(max(chip->urb_frames_min, r->min_fpu),
+				  r->min_fpu);
+
+	return hi && lo <= hi ? lo : 0;
 }
 
 /* The URB size for a session, chosen from the period the application
- * asked for, as snd-usb-audio sizes its playback URBs: split the period
- * into the fewest URBs of at most frames_per_urb, and make each a whole
- * number of the device's IN packets (8/16/32 frames at alt 1/2/3; a URB
- * that ends inside a packet gets -EOVERFLOW), but not below
- * urb_frames_min.  A URB never exceeds the period, so a completion
- * crosses at most one period boundary.  Returns 0 if the rate's packet
- * does not fit.
+ * asked for.  Capture starts one URB after playback (bf_capture_start()),
+ * so a longer URB shortens the round trip and leaves the application less
+ * of each period to compute in: a URB is four packets of the rate (32
+ * frames at 48 kHz, 0.67 ms), what the device buffers on its output, or two
+ * for a period shorter than 16 packets.  With four at a period of 64 frames,
+ * a client that computes for half of it had dropouts, with two it had none
+ * (Babyface Pro FS, 2026-12-28).  A URB is a whole number of the
+ * device's IN packets (8/16/32 frames at alt 1/2/3; one that ends inside a
+ * packet gets -EOVERFLOW) and never exceeds the period, so a completion
+ * crosses at most one period boundary.  Returns 0 if the module parameters
+ * leave no room for the rate's packet.
  */
 static unsigned int bf_urb_frames(struct snd_usb_babyface *chip,
 				  const struct bf_rate *r,
 				  unsigned int period)
 {
 	unsigned int pkt = r->min_fpu;
-	unsigned int hi = rounddown(chip->frames_per_urb, pkt);
-	unsigned int lo = roundup(max(chip->urb_frames_min, pkt), pkt);
-	unsigned int urb;
+	unsigned int hi = min(chip->frames_per_urb, period);
 
-	if (!hi || lo > hi || period < pkt)
+	if (hi < pkt || !bf_rate_period_floor(chip, r))
 		return 0;
-	urb = rounddown(period / DIV_ROUND_UP(period, hi), pkt);
-	if (bf_split_period(chip, r, period))
-		urb = rounddown(urb / 2, pkt);
-	urb = clamp(urb, lo, hi);
-	return urb <= period ? urb : 0;
+	return min(period >= 16 * pkt ? 4 * pkt : 2 * pkt, rounddown(hi, pkt));
+}
+
+/* The URBs in flight for a session of @urb frames each: up to 32 packets
+ * (5.33 ms at 48 kHz) to ride out late interrupts, but no more than two
+ * periods, the smallest buffer: the URBs in flight stand for frames of the
+ * ring, see bf_queue_fill().
+ */
+static unsigned int bf_urb_count(struct snd_usb_babyface *chip,
+				 const struct bf_rate *r,
+				 unsigned int period, unsigned int urb)
+{
+	unsigned int n = min(2 * (period / urb), 32 * r->min_fpu / urb);
+
+	return clamp(n, 2U, chip->nurbs);
 }
 
 /* Does ANOTHER application hold the clock through the other direction?
@@ -1071,21 +1215,6 @@ static int bf_hw_rule_rate(struct snd_pcm_hw_params *params,
 		return 0;
 	return snd_interval_refine(hw_param_interval(params,
 				   SNDRV_PCM_HW_PARAM_RATE), &t);
-}
-
-/* The smallest period a rate allows: one URB, which is at least
- * urb_frames_min and a whole number of that rate's packets.  0 when the
- * module parameters leave no URB size for the rate (frames_per_urb below
- * its packet).
- */
-static unsigned int bf_rate_period_floor(struct snd_usb_babyface *chip,
-					 const struct bf_rate *r)
-{
-	unsigned int hi = rounddown(chip->frames_per_urb, r->min_fpu);
-	unsigned int lo = roundup(max(chip->urb_frames_min, r->min_fpu),
-				  r->min_fpu);
-
-	return hi && lo <= hi ? lo : 0;
 }
 
 /* The period floor follows the rate: at the double and quad speeds a
@@ -1167,6 +1296,9 @@ static int babyface_pcm_open(struct snd_pcm_substream *subs)
 	int ret;
 
 	rt->hw = babyface_pcm_hw;
+	/* babyface_pcm_ack() has to see every write, mmap included. */
+	if (subs->stream == SNDRV_PCM_STREAM_PLAYBACK)
+		rt->hw.info |= SNDRV_PCM_INFO_SYNC_APPLPTR;
 	ret = snd_pcm_hw_constraint_list(rt, 0, SNDRV_PCM_HW_PARAM_RATE,
 					 &bf_rates_constraint);
 	if (ret < 0)
@@ -1330,8 +1462,8 @@ static int babyface_pcm_hw_params(struct snd_pcm_substream *subs,
 				 chip->rate, ret);
 	}
 	/* The first direction to be set up chooses the URB size and count
-	 * from its period; the other one then needs a period at least as
-	 * long, in whole URBs.  Another application must fit the session
+	 * from its period; the other one then needs a period that fits them,
+	 * see bf_session_period().  Another application must fit the session
 	 * (open()'s rule offers no shorter period).  The application that
 	 * holds it chooses again when it sets up the direction that chose,
 	 * as a DAW changing its buffer does, when the other direction no
@@ -1345,18 +1477,11 @@ static int babyface_pcm_hw_params(struct snd_pcm_substream *subs,
 	} else if (new_rate || !chip->stream_setup[!subs->stream] ||
 		   chip->session_dir == subs->stream ||
 		   params_period_size(params) < bf_session_period(chip)) {
-		/* URBs in flight for two periods, in whole URBs, and no more:
-		 * the queue is latency.  Not the whole buffer - the other
-		 * direction may be set up later with a smaller one, and it
-		 * shares this queue.  Every buffer holds at least two periods,
-		 * and the other direction's period is at least this one (in
-		 * whole URBs, see bf_session_period()), so neither direction
-		 * gets more queued than its own buffer.
+		/* Not the whole buffer - the other direction may be set up
+		 * later with a smaller one, and it shares this queue: see
+		 * bf_session_period() for the shortest it can be.
 		 */
-		n = 2 * (params_period_size(params) / urb);
-		if (bf_split_period(chip, r, params_period_size(params)))
-			n--;
-		n = clamp_t(unsigned int, n, 2, chip->nurbs);
+		n = bf_urb_count(chip, r, params_period_size(params), urb);
 		if (urb != chip->urb_frames || n != chip->urbs_active) {
 			/* This application's other direction may still
 			 * run: stop it with an xrun, prepare() refuses it
@@ -1457,6 +1582,10 @@ static int babyface_pcm_trigger(struct snd_pcm_substream *subs, int cmd)
 		scoped_guard(spinlock_irqsave, &chip->lock) {
 			chip->hw_ptr[subs->stream] = 0;
 			chip->period_pos[subs->stream] = 0;
+			if (subs->stream == SNDRV_PCM_STREAM_PLAYBACK)
+				bf_queue_start(chip, subs->runtime);
+			else
+				bf_capture_start(chip);
 		}
 		return 0;
 	case SNDRV_PCM_TRIGGER_STOP:
@@ -1465,17 +1594,43 @@ static int babyface_pcm_trigger(struct snd_pcm_substream *subs, int cmd)
 	return -EINVAL;
 }
 
+/* The application has written to the ring, or rewound: its new audio goes
+ * straight into the URBs in flight.  Without this it would wait behind the
+ * whole queue, and the device wants URBs pending at all times, so the
+ * queue cannot be left to run dry as snd-usb-audio does for the same
+ * purpose.  Writing to a submitted URB is safe here: the buffers are
+ * coherent, and the controller reads each packet as it sends it.  Audio
+ * that comes too late for its packet is an underrun anyway.  Runs under
+ * the stream lock, with interrupts off.
+ */
+static int babyface_pcm_ack(struct snd_pcm_substream *subs)
+{
+	struct snd_usb_babyface *chip = snd_pcm_substream_chip(subs);
+
+	if (subs->stream != SNDRV_PCM_STREAM_PLAYBACK ||
+	    !snd_pcm_running(subs))
+		return 0;
+	guard(spinlock)(&chip->lock);
+	if (chip->late)
+		bf_queue_update(chip, subs->runtime,
+				subs->runtime->control->appl_ptr);
+	return 0;
+}
+
 /* The audio between hw_ptr and the converters, for runtime->delay.
  * hw_ptr moves a URB at a time: playback when a URB is refilled, capture
  * when one completes.  A refilled OUT URB goes to the back of the queue,
- * so the next frame the application writes waits behind the URBs in
- * flight, whatever they carry.
+ * so for a stream that runs free the next frame written waits behind the
+ * URBs in flight, whatever they carry.  Otherwise the pointer only moves
+ * when a URB has been sent, and the queue is part of the ring.
  *
  * Both directions take their time from the last IN completion, the
- * point where the device has finished a URB's worth of recording.  By
- * then it has also played one of the OUT URBs still counted in flight;
- * that URB's completion only says its data reached the device.  Since
- * the IN completion, the device has recorded, and played, the time
+ * point where the device has finished a URB's worth of recording.  The
+ * OUT URB of the same number (see bf_capture_start()) has then left the
+ * host too, but its completion, which moves the playback pointer, comes a
+ * little later: in between it is counted out by hand, or the delay would
+ * be a URB wrong for that moment, the very one when an application woken
+ * by the capture period reads it.  Since the IN completion, the device has recorded, and played, the time
  * elapsed, measured with ktime and never more than one URB.
  * snd-usb-audio estimates it from the USB frame counter, which counts
  * in 1 ms steps, longer than a 32-frame URB at 48 kHz.  With one time
@@ -1501,21 +1656,28 @@ static const struct {
 	[BF_ALT_3] = { 136, 38 },
 };
 
-static snd_pcm_uframes_t bf_delay(struct snd_usb_babyface *chip,
+static snd_pcm_sframes_t bf_delay(struct snd_usb_babyface *chip,
 				  struct snd_pcm_substream *subs)
 {
 	s64 ns = ktime_to_ns(ktime_sub(ktime_get(), chip->in_done));
-	unsigned int urb = chip->urb_frames;
-	unsigned int moved;
+	snd_pcm_sframes_t urb = chip->urb_frames;
+	snd_pcm_sframes_t moved;
 
 	moved = ns > 0 ? min_t(u64, div_u64((u64)ns * subs->runtime->rate,
 					    NSEC_PER_SEC), urb) : 0;
 	if (subs->stream == SNDRV_PCM_STREAM_CAPTURE)
 		return moved + bf_device_delay[chip->alt].capture;
-	if (chip->out_inflight < 2)
-		return 0;
-	return (chip->out_inflight - 1) * urb - moved +
-	       bf_device_delay[chip->alt].playback;
+	/* The OUT URBs that have left, but have not moved the pointer yet. */
+	urb *= clamp((int)(chip->urbs_done[SNDRV_PCM_STREAM_CAPTURE] -
+			   chip->urbs_done[SNDRV_PCM_STREAM_PLAYBACK]), -1, 1);
+	moved += urb;
+	/* No URB in flight is ahead of hw_ptr: this can be negative, as the
+	 * ALSA core allows.
+	 */
+	if (chip->late)
+		return bf_device_delay[chip->alt].playback - moved;
+	return chip->out_inflight * (snd_pcm_sframes_t)chip->urb_frames -
+	       moved + bf_device_delay[chip->alt].playback;
 }
 
 static snd_pcm_uframes_t babyface_pcm_pointer(struct snd_pcm_substream *subs)
@@ -1536,6 +1698,7 @@ static const struct snd_pcm_ops babyface_pcm_ops = {
 	.prepare = babyface_pcm_prepare,
 	.trigger = babyface_pcm_trigger,
 	.pointer = babyface_pcm_pointer,
+	.ack = babyface_pcm_ack,
 };
 
 static int index[SNDRV_CARDS] = SNDRV_DEFAULT_IDX;
@@ -1555,9 +1718,9 @@ MODULE_PARM_DESC(index, "Index value for the Babyface Pro sound card.");
 module_param_array(id, charp, NULL, 0444);
 MODULE_PARM_DESC(id, "ID string for the Babyface Pro sound card.");
 module_param(frames_per_urb, int, 0444);
-MODULE_PARM_DESC(frames_per_urb, "Largest URB in audio frames, 8..1024 (256 = default); the period chooses the size below it.");
+MODULE_PARM_DESC(frames_per_urb, "Largest URB in audio frames, 8..1024 (256 = default).");
 module_param(urb_frames_min, int, 0444);
-MODULE_PARM_DESC(urb_frames_min, "Smallest URB in audio frames, 8..1024 (32 = default, 16 = low-latency floor).");
+MODULE_PARM_DESC(urb_frames_min, "Smallest period in audio frames, 8..1024 (32 = default).");
 module_param(nurbs, int, 0444);
 MODULE_PARM_DESC(nurbs, "Most URBs in flight per direction, 2..16 (8 = default).");
 module_param(panel_poll_ms, int, 0444);
@@ -1771,7 +1934,7 @@ static int babyface_probe(struct usb_interface *intf,
 	 * is left as it is; it belongs to the whole device, MIDI included.
 	 */
 	chip->iface = intf;
-	chip->nurbs = clamp(nurbs, 2, 16);
+	chip->nurbs = clamp(nurbs, 2, BF_NURBS_MAX);
 	chip->frames_per_urb = clamp(frames_per_urb, 8, 1024) & ~7;
 	chip->urb_frames_min = min_t(unsigned int,
 				     clamp(urb_frames_min, 8, 1024) & ~7,
