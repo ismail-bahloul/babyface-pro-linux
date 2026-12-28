@@ -60,6 +60,32 @@ in the mixer.
 Your own rules go in `~/.config/wireplumber/wireplumber.conf.d/`. If you have
 an older copy there, usually `51-rme.conf`, it wins over this one: remove it.
 
+### WirePlumber 0.4
+
+WirePlumber 0.4 (Linux Mint 22, for example) does not read that file: its rules
+are in Lua. This one selects the *Pro Audio* profile, and nothing else: the
+ports keep their generic names. Save it as
+`~/.config/wireplumber/main.lua.d/51-babyface-pro-audio.lua`:
+
+```lua
+table.insert(alsa_monitor.rules, {
+  matches = {
+    {
+      { "device.name", "matches", "alsa_card.usb-RME_Babyface*" },
+    },
+  },
+  apply_properties = {
+    ["device.profile"] = "pro-audio",
+  },
+})
+```
+
+Then run `systemctl --user restart wireplumber`. A profile picked by hand wins
+over the rule: if it does not apply, delete the card's line in
+`~/.local/state/wireplumber/default-profile`.
+
+QutritLogic uses it with WirePlumber 0.4.17 on Linux Mint 22.3 (#118).
+
 ## NixOS
 
 [babyface-pro-nix](https://codeberg.org/flosse/babyface-pro-nix) packages the
