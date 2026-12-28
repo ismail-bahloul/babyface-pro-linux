@@ -23,11 +23,11 @@
  * the authoritative reference.
  *
  * Stream notes (hardware-validated 2026-08):
- *   - The URB size follows the application's period, and enough URBs
- *     stay in flight to cover two periods (bf_urb_frames(), hw_params),
- *     or one and a half for the 128/256-frame periods split into two
- *     URBs (bf_split_period()): between urb_frames_min and
- *     frames_per_urb, at most nurbs URBs.
+ *   - The session keeps up to 5.3 ms of small URBs in flight
+ *     (bf_urb_frames(), bf_urb_count()), and an application's audio goes
+ *     into those already queued as it is written (babyface_pcm_ack()), so
+ *     the queue adds next to no latency.  Module parameters: URBs of at most
+ *     frames_per_urb frames, at most nurbs of them.
  *     A URB must be a whole number of alt packets - the device delivers IN
  *     data in alt-sized packets (448/640/1024 B, 8/16/32 frames for
  *     alt 1/2/3), and smaller URBs get -EOVERFLOW (babble).
@@ -85,6 +85,7 @@
  */
 #define BF_FRAMES_PER_URB_DEFAULT	256
 #define BF_NURBS_DEFAULT		8
+#define BF_NURBS_MAX			16
 
 #define BF_WORDS_PER_FRAME		14	/* 14 x 32-bit words per frame */
 
@@ -401,6 +402,12 @@ void snd_usbmidi_disconnect(struct list_head *p);
 void snd_usbmidi_suspend(struct list_head *p);
 void snd_usbmidi_resume(struct list_head *p);
 
+/* An OUT URB in flight: the frames of the ring it carries, from @ptr. */
+struct bf_out_slot {
+	snd_pcm_uframes_t ptr;
+	bool fed;
+};
+
 struct snd_usb_babyface {
 	struct snd_card *card;
 	struct snd_pcm *pcm;
@@ -454,6 +461,19 @@ struct snd_usb_babyface {
 	 */
 	ktime_t in_done;
 	unsigned int out_inflight;
+	/* URBs completed in this session, per direction, and those that a
+	 * capture stream still drops: see bf_capture_start().  Under ->lock.
+	 */
+	unsigned int urbs_done[2];
+	unsigned int capture_skip;
+	/* The playback queue: which URB completes next, and per URB the ring
+	 * position it carries, if any.  Under ->lock.
+	 */
+	unsigned int out_head;
+	struct bf_out_slot out_slot[BF_NURBS_MAX];
+	snd_pcm_uframes_t fill_ptr;	/* next frame to queue, as appl_ptr */
+	snd_pcm_uframes_t appl_seen;	/* appl_ptr at the last ack */
+	bool late;			/* see babyface_pcm_ack() */
 
 	/* mixer state (no gain readback exists - host-side mirror) */
 	struct snd_kcontrol *master_kctl[6];

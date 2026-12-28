@@ -5,10 +5,10 @@ unmodified on an original (non-FS) Babyface Pro.
 
 ## Streaming
 
-32 to 192 kHz, 2 to 14 channels (13/14 are the FX bus, see below), interrupt-URB, full-duplex. 32-frame URBs
-(0.67 ms at 48 kHz) run clean across the sweep, with one open issue, see
-[Latency](latency.md). 16-frame URBs (0.33 ms, monitoring-grade) are
-playback-solid but drop the occasional capture buffer.
+32 to 192 kHz, 2 to 14 channels (13/14 are the FX bus, see below), interrupt-URB, full-duplex. Periods
+from 32 frames (0.67 ms at 48 kHz) up by default, and shorter ones for
+monitoring with a module option: see [Latency](latency.md), which also has the
+round-trip figures and one open issue.
 
 ## Mixer (ALSA controls)
 

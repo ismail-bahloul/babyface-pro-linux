@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- Much lower latency at the same buffer size, now within a frame of the
+  class-compliant mode at 128 and 256. The driver used to keep one and a half
+  to two periods queued towards the unit, on top of the application's own
+  buffer. It now writes the audio straight into the transfers already queued,
+  and starts recording and playback in step. Through PipeWire at 48 kHz, round
+  trip on the digital loopback: 938 to 522 frames at 256, 490 to 266 at 128,
+  298 to 154 at 64, 202 to 90 at 32 (#117).
+- The latency is the same at every start: recording and playback could start
+  one USB transfer apart, or not, depending on the moment.
+- The queue towards the unit no longer shrinks with the period: at 64 frames
+  it now holds 2.7 ms in eight transfers, against two before.
+- `urb_frames_min` is only the smallest period the card accepts, no longer the
+  size of the USB transfers.
+
+### Fixed
+- The playback delay reported to applications was one USB transfer off when
+  read at some moments (about 50 frames at a period of 128, 114 at 256), which
+  shifts what a DAW lines up after recording.
+
 ## 0.2.16 (2026-12-26)
 
 ### Fixed

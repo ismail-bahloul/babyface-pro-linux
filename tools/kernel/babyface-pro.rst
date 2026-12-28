@@ -116,26 +116,38 @@ holds both directions may change the rate or the buffer size itself, as
 a DAW does from its settings; the direction it left running then stops
 with an xrun and is set up again.
 
-The size of the URBs follows the period the application asks for, so
-the latency follows the application's buffer instead of a fixed queue:
-``hw_params`` splits the period into the fewest URBs of at most
-``frames_per_urb`` frames and at least ``urb_frames_min``, each a whole
-number of the device's IN packets, and keeps two periods' worth in
-flight (at most ``nurbs``).  Periods of 128 and 256 frames are split
-into two URBs with three in flight, one and a half periods, which
-shortens the round trip by half a period; they ran without an xrun at
-48 kHz in soak tests.  The URB handlers copy to and from the ring the
-core allocates at the hardware pointer, without reading the
-application's position, so the ring can also be mapped by the
-application, which JACK requires.
+The device needs URBs pending at all times, and a queue long enough to
+ride out late interrupts, but audio that waits behind that queue is
+latency.  So the session keeps small URBs in flight, two or four of the
+device's IN packets each (16 or 32 frames at 48 kHz) and up to 5.3 ms in
+all, and the ``ack`` callback copies what the application writes into the
+URBs that are already in flight.  The hardware pointer moves when a URB
+has been sent, so the queue is part of the ring and adds no latency to
+it.  The buffers are coherent, and the controller reads a packet when it
+sends it.  A frame that was not written in time is sent as silence, and
+the pointer passes the application's: an underrun, as usual.
+
+An application that lets the stream run free (a stop threshold at the
+boundary, as dmix does on the hardware PCM it opens) does not say how far
+it has written.  Its ring is read a whole queue ahead, and the pointer
+moves at that moment, as with a DMA engine.  The ring can be mapped by
+the application, which JACK requires; ``SNDRV_PCM_INFO_SYNC_APPLPTR``
+makes it report its writes.
+
+The IN and OUT URBs of the same number complete 0.13 ms apart.  A capture
+stream takes its first frames from the IN URB after playback's first OUT
+URB, whatever the moment of the START, so both pointers stand at the same
+frame when a capture period ends.  Without that, linked streams would start
+one or two URBs apart, and the application would carry the difference as
+latency.
+
 ``runtime->delay`` reports the audio queued in the URBs plus the fixed
 delay of the converters and of the device, per speed, so that an
 application that uses ALSA directly can line up what it records.
 
-The playback handler copies the ring as it is and moves the pointer on
-by the whole URB, so the pointer follows the device even for an
-application that runs the stream free, as dmix does on the hardware PCM
-it opens; an underrun is the PCM core's to detect and report.
+The playback handler moves the pointer on by the whole URB, whatever the
+application has written; an underrun is the PCM core's to detect and
+report.
 
 Capture exposes the device's twelve input words in the device's own
 order, one channel per word: AN1-4, AS1/2, then ADAT3-8.  AS1/2 is the
