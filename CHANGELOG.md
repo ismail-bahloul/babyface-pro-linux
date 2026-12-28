@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.17 (2026-12-28)
 
 ### Changed
 - Much lower latency at the same buffer size, now within a frame of the
@@ -9,7 +9,9 @@
   buffer. It now writes the audio straight into the transfers already queued,
   and starts recording and playback in step. Through PipeWire at 48 kHz, round
   trip on the digital loopback: 938 to 522 frames at 256, 490 to 266 at 128,
-  298 to 154 at 64, 202 to 90 at 32 (#117).
+  298 to 154 at 64, 202 to 90 at 32 (#117). The comparison takes the
+  class-compliant figures reported there, measured with a cable, and adds the
+  17 frames of the converters to ours.
 - The latency is the same at every start: recording and playback could start
   one USB transfer apart, or not, depending on the moment.
 - The queue towards the unit no longer shrinks with the period: at 64 frames
