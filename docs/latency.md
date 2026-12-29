@@ -157,7 +157,11 @@ input node, and the stream says `RUNNING` with an `hw_ptr` that stays close to
 zero. The card recovers as soon as the program is on time again. It is not
 specific to this driver: a laptop's own sound chip does the same with the same
 buffer (3 periods of 64 frames). Change the buffer size in the DAW, or restart
-its audio engine after changing the quantum.
+its audio engine after changing the quantum. Bitwig 6.1 is such a program: after
+a change from 128 to 64 it goes on with blocks of 128, and the sound is
+distorted. It also locks the quantum (`node.lock-quantum`), so putting the old
+value back has no effect while it runs: quit it first. If the graph then stays
+at 64, force 128 and release it (0).
 
 **One open issue, seen once.** With an early version, which used 32-frame URBs,
 the unit stopped exchanging audio altogether (it still answered control
