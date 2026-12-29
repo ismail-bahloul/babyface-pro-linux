@@ -663,6 +663,15 @@ writes at all** — only the keepalive `0x10 wVal wIdx=0x05CF` changes:
 > Optical In without a signal `00 02 4f 80` within 50 ms, and back. Byte 2 is
 > the front panel's input selection and does not move. Read "byte 3" for "byte
 > 2" in this section, and wherever 0x80 is called the no-lock state.
+>
+> **Corrected again the same day (TuxMix #231, measured by QutritLogic on an FS
+> with an ADA8200): byte 3 is the clock source, not a lock state.** Optical In
+> reads `3c 02 80 80` with the ADA8200 on, its noise floor recorded on the ADAT
+> inputs, and the same bytes with it off, where those inputs are exact zeros.
+> Internal reads `3c 02 80 40` in both cases. So read "Optical In" for "no
+> lock" in this section and wherever 0x80 is called that. Every earlier
+> reading was taken without a signal. Where the unit reports a lock, if it
+> does, is not known.
 
 | Keepalive wVal | 0x17 byte 3 | Meaning |
 |---|---|---|
@@ -691,12 +700,12 @@ SETTINGS COMMAND WORD. Confirmed by dedicated captures:
 | wVal | Setting | Capture |
 |---|---|---|
 | 0x0001 | default (ADAT optical, EQ for Record on, clock Internal) | all |
-| 0x0004 | clock source = Optical (device: 0x17 byte 3 = 0x80, no lock) | cap_clk |
+| 0x0004 | clock source = Optical (device: 0x17 byte 3 = 0x80) | cap_clk |
 | 0x0401 | Optical Out = SPDIF (0x0001 = ADAT) | cap_opt |
 | 0x0041 | EQ for Record = OFF (0x0001 = on) | TotalMix VM, 2026-11-11 |
 
 Bit map: bit 2 = clock Optical, bit 6 = EQ for Record, bit 10 = SPDIF
-out. The device reacts to these bits (clock: 0x80 no-lock readback).
+out. The device reacts to these bits (clock: 0x80 readback).
 The SPDIF-In TMS bit is unknown (probably bit 5 = 0x0020, never
 captured). Settings changes produce NO register writes — only this
 flag word (EXCEPT pitch, which writes the 0x1B DDS quads, and the full
@@ -1203,8 +1212,8 @@ requests, not in TotalMix's presence.
    alt 2 = 64/88.2/96, alt 3 = 128/176.4/192 kHz (corrected 2026-09-16;
    the 2026-08-22 table had 64, 88.2 and 128 one alt too low).
    Note: byte 2 = 0x80 (long interpreted as "streaming/session valid")
-   is actually the CLOCK NO-LOCK state — see "Clock source / no-lock
-   state" below.
+   is actually the clock source, Optical In — see "Clock source / no-lock
+   state" (it is byte 3, and no lock state).
 
 Guessing further on live hardware has diminishing returns; needs a
 **targeted fresh Windows capture** (start streaming in TotalMix while
@@ -1245,10 +1254,10 @@ cap_coldstart.pcap (TotalMix cold start, stream already running, 48V
 toggled ×204) reads `0c/0d 00 41 40` the WHOLE time — byte 2 = 0x41
 with a running stream and 48V toggles. So 0x80 is NOT the 48V gate
 (48V works with or without it) — and cap_clk.pcap (2026-08-22) shows
-0x80 is the CLOCK NO-LOCK state (Optical clock source, no lock).
+0x80 is the Optical clock source (not a lock state, see there).
 Byte 1 = 0x00 there vs 0x01 everywhere else (early driver state).
 The old "0x80 = session/stream valid" reading was wrong — the byte-2
-bit-7 semantics are: 0x80 = clock source not locked.
+bit-7 semantics are: 0x80 = clock source Optical In.
 
 ### Other verified facts (2026-08-22)
 
@@ -2534,11 +2543,11 @@ within 0.5 dB for turns that go below -58 dB.
       - The MIX wheel writes ALL FOUR crosspoints (AN1+AN2 × L/R) in
         linked mode (0x0034/0x004E/0x0035/0x004F together).
 - [x] Verify the "streaming active" indicator in the 0x17 readback
-      → byte 2 = 0x80 is the CLOCK NO-LOCK state (cap_clk.pcap:
-      Optical clock source + no lock → 0x80; Internal → 0x40). NOT a
+      → byte 3 = 0x80 is the clock source (cap_clk.pcap: Optical In →
+      0x80, with or without a signal; Internal → 0x40). NOT a
       streaming flag. Byte 0 = 0x0C/0x0D is the streaming-ish state.
 - [x] Capture the 0x41 → 0x80 transition (never captured before)
-      → 0x80 = clock no-lock (see "Clock source / no-lock state")
+      → 0x80 = clock on Optical In (see "Clock source / no-lock state")
       → ~~mid-session rate change = SET_INTERFACE(5, alt) ONLY, no 0x1B.
       COMPLETE alt table (cap_rates2 sweep): alt 1 = 32/44.1/48/64/88.2,
       alt 2 = 96/128, alt 3 = 176.4/192.~~ CORRECTED 2026-09-16: rate =
