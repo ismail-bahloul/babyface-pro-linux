@@ -507,7 +507,9 @@ those few writes + the driver opening the ISO endpoints. No firmware
 dump, no register table to upload. Bit 1 of register 0x17 = streaming
 active (0x0D → 0x0F).
 
-> **Disputed (reported in #31, 2026-10-26; not yet checked on the FS).**
+> **Corrected (reported in #31): this is the start of a stream, not a
+> keepalive.** The kernel driver sends the trio once per session and nothing
+> after it, and an FS streams on for as long as wanted. In #31's captures,
 > RME's driver sends `0x10 0x8000 0x8000`, `0x1D 0x0000 0x0000` and `0x14
 > 0x0000 0xC000` once as a stream starts and `0x13 0x0000 0xC000` as it ends,
 > and after a stall restarts with `0x1D` alone. Streams without a stall (4 s
@@ -656,7 +658,13 @@ family at each multiplier — consistent with the corrected decode).
 **Changing the clock source (Internal ↔ Optical) produces NO register
 writes at all** — only the keepalive `0x10 wVal wIdx=0x05CF` changes:
 
-| Keepalive wVal | 0x17 byte 2 | Meaning |
+> **Corrected 2026-12-29 (reported in #31, checked on an FS, firmware 322):
+> the lock state is in byte 3, counting from 0.** Internal reads `00 02 4f 40`,
+> Optical In without a signal `00 02 4f 80` within 50 ms, and back. Byte 2 is
+> the front panel's input selection and does not move. Read "byte 3" for "byte
+> 2" in this section, and wherever 0x80 is called the no-lock state.
+
+| Keepalive wVal | 0x17 byte 3 | Meaning |
 |---|---|---|
 | 0x0001 | 0x40 | clock Internal, locked (normal) |
 | 0x0004 | 0x80 | clock source = Optical, NO LOCK |
@@ -683,7 +691,7 @@ SETTINGS COMMAND WORD. Confirmed by dedicated captures:
 | wVal | Setting | Capture |
 |---|---|---|
 | 0x0001 | default (ADAT optical, EQ for Record on, clock Internal) | all |
-| 0x0004 | clock source = Optical (device: 0x17 byte 2 = 0x80, no lock) | cap_clk |
+| 0x0004 | clock source = Optical (device: 0x17 byte 3 = 0x80, no lock) | cap_clk |
 | 0x0401 | Optical Out = SPDIF (0x0001 = ADAT) | cap_opt |
 | 0x0041 | EQ for Record = OFF (0x0001 = on) | TotalMix VM, 2026-11-11 |
 
@@ -720,9 +728,11 @@ the device's constant is exact.**  Measured on the 2015 unit
   two quads, in both directions, moves the clock for bank 2 alone.
   Banks 0, 1 and 3 are inert (which is why "the fractions do not
   matter" and "bank3 = 0x7CFF works everywhere" were found below —
-  those banks are never looked at).  Which bank an FS reads is not
-  known; the FS ran PR #7's driver with bank 3 wrong by 33 % at 32 kHz
-  without noticing, so at least bank 3 is inert there too.
+  those banks are never looked at).  The FS is the same (2026-12-29, one
+  bank at a time at +5 % and 48 kHz): bank 2 alone gives 50402 Hz, banks
+  0, 1 and 3 leave it at 48 kHz.  Through the driver, an FS runs all nine
+  rates within 0.005 % of nominal at pitch 0, and at +5.00 % and -5.00 %
+  (within 0.013 %) at the ends of the range.
 - **Bank 2's 24-bit value is a period word with 1.0 = 2^14 x 25 MHz /
   48000 = 8533333.33** (`4.096e11 / 48000`; 4.096e11 = 2^9 x 800 MHz
   = 2^11 x 200 MHz, the two SteadyClock DDS clocks RME publishes).
@@ -1036,8 +1046,9 @@ the audio RMS stays flat while the telemetry counts up. The telemetry
 has no output-level fields; host-side meter computation is the only
 way (and what TotalMix itself does).
 
-> **Disputed (reported in #31, 2026-10-26; not yet checked on the FS).**
-> Bulk `0x85` carries the meters. The 480-byte block holds 40 of them: 64-bit
+> **Corrected (reported in #31, confirmed on an FS on 2026-12-12, see
+> TuxMix's `hwmeters.rs`): the unit does have hardware meters.**
+> Bulk `0x85` carries them. The 480-byte block holds 40 of them: 64-bit
 > power levels from offset `0x000` and 32-bit peak levels from `0x140`, each
 > part in the order 12 inputs, 12 playbacks, 2 more (presumably the FX bus),
 > 12 outputs, 2 more. They move without any audio stream: with nothing
@@ -1047,11 +1058,10 @@ way (and what TotalMix itself does).
 > ones' complement, |s| - 1); a power level is a leaky accumulator, `acc = acc
 > - (acc >> 13) + 16 * x^2` per sample, read as `acc >> 8`. The block arrives
 > about 47 times a second at rest. `0x8B` delivers no such block: it answers
-> with 8-byte records only while audio streams. If that is right, "There is no
-> separate VU-meter register" above is wrong, the words read as accumulators
-> are the power levels, and a driver could report input levels without opening
-> a capture stream. To check: read `0x85` at rest on the FS while changing an
-> input's gain or its 48 V.
+> with 8-byte records only while audio streams. So "There is no
+> separate VU-meter register" above is wrong, and the words read as
+> accumulators are the power levels. TuxMix shows these meters without opening
+> a capture stream. The `0x8B` part was not checked on the FS.
 
 ## Open gap: firmware never marks the stream "active" (blocks 48V + real audio)
 
@@ -1920,16 +1930,17 @@ re-link, 48V toggle, stereo-mode gain changes. Decoded:
   the AN 1>2 copy mode (0x1400). Re-link rewrites the crosspoints
   (0x1000/-6 dB per side) without touching 0x1000 again.
 
-  **Disputed (reported in #31, 2026-10-26; not yet checked on the FS):**
-  TotalMix FX 1.991 writes `0x17 0x0000 0x1000` for both the join and the
-  split, and the unit ignores value bits outside wIndex's mask (DIM writes
-  `0x17 0x2001 0x2000`, and the `0x17` read shows bit 13 set and bit 0 still
-  clear), so `0x0400` is harmless. It writes a stereo strip at 0 dB with its
-  balance in the middle as `0x2000` (32768) on each side, the crossed
-  crosspoints at 0, and writes nothing when joining or splitting: the split
-  strips are panned fully left and right. So `0x1000` would make a joined
-  pair 6 dB quieter than TotalMix FX does. To check: a joined pair's level on
-  the FS through its output loopback.
+  **Corrected (reported in #31, checked on an FS):** TotalMix FX 1.991 writes
+  `0x17 0x0000 0x1000` for both the join and the split, and the unit ignores
+  value bits outside wIndex's mask (DIM writes `0x17 0x2001 0x2000`, and the
+  `0x17` read shows bit 13 set and bit 0 still clear), so `0x0400` is
+  harmless. It writes a stereo strip at 0 dB with its balance in the middle
+  as `0x2000` (32768) on each side, the crossed crosspoints at 0, and writes
+  nothing when joining or splitting: the split strips are panned fully left
+  and right. So `0x1000` makes a joined pair 6 dB quieter than TotalMix FX
+  does; measured on the FS, `0x2000` per side is 0 dB, and the driver uses
+  it. The FS ignores `0x0400` too: the `0x17` read is the same after `0x0000`
+  and `0x0400` (2026-12-29).
 - **48V is per-mic in split mode** (0x000E = AN2 only = 0x0C|0x02),
   but **in stereo-linked mode TotalMix writes BOTH bits (0x000F)** —
   a single 48V toggle in stereo mode = 0x0F ↔ 0x0C.
