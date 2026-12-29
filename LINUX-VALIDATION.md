@@ -119,13 +119,13 @@ validates the whole rate table.**
 The keepalive `0x10 wVal wIdx=0x05CF` doubles as the host settings
 word (bit 2 = clock source Optical):
 
-| wVal | Meaning | 0x17 byte 2 |
+| wVal | Meaning | 0x17 byte 3 |
 |---|---|---|
 | 0x0001 | clock Internal, locked | 0x40 |
 | 0x0004 | clock source = Optical, NO lock | 0x80 |
 
 Test: send `0x10 0x0004 0x05CF` (instead of the 0x0001 keepalive) and
-read `0x17` → expect byte 2 = 0x80 (no lock, since nothing is on the
+read `0x17` → expect byte 3 = 0x80 (no lock, since nothing is on the
 optical input). Then back to `0x0001` → 0x40. (0x80 is the clock
 no-lock state, NOT "streaming active" — the old notes had it wrong.)
 
@@ -520,7 +520,7 @@ gain in split mode). The Linux silence was the STEREO-LINK handling:
    ratetest.c if ever needed.)
 2. **Clock source IMPLEMENTED (2026-08-24) — VALIDATE**: keepalive
    0x05CF word bit 2 — `set_clock_source("Optical In")` must flip the
-   0x17 readback byte 2 0x40 (Internal) → 0x80 (no-lock), and back.
+   0x17 readback byte 3 0x40 (Internal) → 0x80 (no-lock), and back.
 3. ~~**EQ formula fit — PRIORITY**~~ — **DONE (2026-08-24)**: the
    band biquad (RBJ, normalized-num/den split, verified to ~1 LSB)
    and the low cut (K=11508 c=1/11656 + slope factors) are FULLY
