@@ -150,6 +150,15 @@ rate, the tool, and whether it reports a total or a residual.
 
 ## Known issues
 
+**Dropouts or silence after changing the quantum under a running DAW (#118).**
+A program that then takes longer than one period to compute makes PipeWire
+restart the card's stream again and again: `pw-top` counts many errors on the
+input node, and the stream says `RUNNING` with an `hw_ptr` that stays close to
+zero. The card recovers as soon as the program is on time again. It is not
+specific to this driver: a laptop's own sound chip does the same with the same
+buffer (3 periods of 64 frames). Change the buffer size in the DAW, or restart
+its audio engine after changing the quantum.
+
 **One open issue, seen once.** With an early version, which used 32-frame URBs,
 the unit stopped exchanging audio altogether (it still answered control
 requests) and only came back after being unplugged: a module reload, a USB
