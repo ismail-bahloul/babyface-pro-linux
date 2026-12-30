@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- The DIM LEDs of the unit also light with the Main Out on another output than
+  PH3/4 (reported by noodohs in TuxMix#239).
+
 ## 0.2.17 (2026-12-28)
 
 ### Changed

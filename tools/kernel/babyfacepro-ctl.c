@@ -2225,9 +2225,11 @@ static int bf_link_put(struct snd_kcontrol *kctl,
  * then the 0x17 wIdx=0x2000 flag; release writes the plain master.
  * The master cache keeps the real volume.  TotalMix dims whichever
  * output its Main Out names (Phones out of the box, see "Main Out").
- * Measured with usbmon (2026-12-04): the flag is set (wVal 0x2000) only
- * while Main is PH3/4; with Main on AN1/2, DIM writes AN1/2's masters
- * and wVal 0x0000, on and off.
+ * The flag is what the unit's DIM LEDs follow, and it does not depend on
+ * the output: with Main on AN1/2 the 0x17 readback shows DIM (byte 1,
+ * 0x20) as soon as the flag is set (Pro FS, 2026-12-30).  TotalMix sets
+ * it only while Main is PH3/4 (usbmon, 2026-12-04), which leaves the
+ * LEDs dark for a DIM of any other Main.
  */
 static int bf_dim_get(struct snd_kcontrol *kctl,
 		      struct snd_ctl_elem_value *ucontrol)
@@ -2251,7 +2253,7 @@ int bf_dim_apply(struct snd_usb_babyface *chip, bool on)
 	if (ret < 0)
 		return ret;
 	return bf_vendor_write(chip, BF_REQ_PREAMP,
-			       on && m == BF_OUT_MAIN ? 0x2000 : 0x0000, 0x2000);
+			       on ? 0x2000 : 0x0000, 0x2000);
 }
 
 static int bf_dim_put(struct snd_kcontrol *kctl,
