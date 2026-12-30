@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.19 (2026-12-31)
+## 0.2.19 (2026-12-30)
 
 ### Added
 - Level meters as ALSA controls, `Level Meter Peak` and `Level Meter RMS` on
