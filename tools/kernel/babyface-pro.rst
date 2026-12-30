@@ -37,8 +37,8 @@ switches.  This driver is for the proprietary mode, which adds what
 the class-compliant mode lacks: the hardware DSP EQ, the front-panel
 handling, varispeed and the rest of the routing flags.
 
-The vendor protocol: writes only, no readback
-==============================================
+The vendor protocol: the mixer is write-only
+============================================
 
 Every mixer and clock function is one of a handful of USB vendor
 control requests (``bmRequestType 0x40``, i.e. host-to-device,
@@ -74,7 +74,7 @@ holds.  Two consequences follow directly from this:
   ``babyfacepro.h``) is not a cache in the usual sense of "avoid a
   slow read" - it is the *only* record of what the hardware should
   currently hold.  Every mixer control's ``.get`` callback reads this
-  state directly; none of them ever talks to the device.
+  state directly; only the level meters read the device.
 
 * A full reset of the device's registers - which the cold init does -
   has to be followed by writing a complete state back, in the right
@@ -158,6 +158,53 @@ words and the channels past them read zero.
 URB completions run in interrupt context; the work that needs to sleep
 (stopping the session after repeated URB errors) runs from
 ``stream_work``.
+
+Level meters
+============
+
+The unit measures its own levels, with or without a stream.  Two
+read-only, volatile controls on the PCM interface give them,
+``Level Meter Peak`` and ``Level Meter RMS``.  Each has 40 values, linear
+magnitudes from 0 to 0x7fffff (0 dBFS):
+
+======  ================================================================
+Values  Level
+======  ================================================================
+0-3     analog inputs AN1-AN4
+4-11    digital inputs AS1/2 and ADAT3-ADAT8
+12-23   playback channels 1-12, before the mixer
+24-25   the FX return
+26-37   outputs AN1/2, PH3/4, AS1/2 and ADAT3-ADAT8, after their faders
+38-39   the FX send bus
+======  ================================================================
+
+The inputs are metered at the unit's inputs, before or after their EQ as
+``Meter Post FX Switch`` says.  A capture channel whose output loopback is
+on records that output, which the input meters do not show.
+
+At 88.2 and 96 kHz the unit has the first eight channels of each kind,
+at 176.4 and 192 kHz the first six; the values of the others are zero.
+The FX return is the last pair of the frame: playback channels 13/14 up to
+48 kHz, 9/10 at 88.2 and 96 kHz, 7/8 at 176.4 and 192 kHz.  Up to 48 kHz
+its values stay at zero while ``Host FX Switch`` is off.
+
+RMS is the unit's running average over about 8192 samples: 170 ms at
+48 kHz, 43 ms at 192 kHz.  It is the plain root mean square, so a sine
+with its peaks at full scale reads -3 dBFS.
+
+A read of a control transfers one block from bulk IN endpoint ``0x85``.
+Reads less than 5 ms apart share a block, and nothing is transferred
+while nobody reads.  The unit resets its peaks at each transfer, so the
+driver keeps a peak for at least 50 ms: several programs can meter at once if
+each reads that often, but none can tell two peaks within that time
+apart.  After two seconds without a read the unit's peaks are too old
+to show, and the first read gives no peaks; the next one does.
+
+When a transfer fails the levels read zero, and the driver tries again
+after 250 ms.
+
+The driver does not claim interface 1, so a program can still read the
+endpoint through ``usbfs``.  It then takes peaks away from the controls.
 
 Mixer state across re-probes and resume
 =======================================

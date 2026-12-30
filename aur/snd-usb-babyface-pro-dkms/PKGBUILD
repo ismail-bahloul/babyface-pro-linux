@@ -28,9 +28,8 @@ package() {
     cd "${srcdir}/babyface-pro-linux-${pkgver}"
 
     local _dkms_src="${pkgdir}/usr/src/snd-usb-babyface-pro-${pkgver}"
-    install -Dm644 tools/kernel/babyfacepro.c "${_dkms_src}/babyfacepro.c"
+    install -Dm644 -t "${_dkms_src}" tools/kernel/babyfacepro*.c
     install -Dm644 tools/kernel/babyfacepro.h "${_dkms_src}/babyfacepro.h"
-    install -Dm644 tools/kernel/babyfacepro-ctl.c "${_dkms_src}/babyfacepro-ctl.c"
     install -Dm644 tools/kernel/Makefile "${_dkms_src}/Makefile"
     install -Dm644 tools/kernel/dkms.conf "${_dkms_src}/dkms.conf"
 

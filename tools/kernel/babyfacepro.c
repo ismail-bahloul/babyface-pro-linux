@@ -7,7 +7,8 @@
  * the card lifecycle (probe/disconnect/PM/module entry).
  *
  * See babyfacepro.h for the shared device state and register map,
- * and babyfacepro-ctl.c for the ALSA control surface.
+ * babyfacepro-ctl.c for the ALSA control surface and
+ * babyfacepro-meter.c for the level meters.
  */
 #include <linux/delay.h>
 #include <linux/math64.h>
@@ -149,6 +150,7 @@ int bf_clock_write(struct snd_usb_babyface *chip)
 
 	if (!r)
 		return -EINVAL;
+	WRITE_ONCE(chip->meter.clock_changed, true);
 	ret = bf_vendor_write(chip, BF_REQ_KEEPALIVE,
 			      bf_rate_family(r) << 4, BF_REG_RATE_FAMILY);
 	if (ret < 0)
@@ -921,8 +923,10 @@ void babyface_pcm_stop_both(struct snd_usb_babyface *chip, snd_pcm_state_t state
  */
 static int bf_set_alt(struct snd_usb_babyface *chip, unsigned int alt)
 {
-	int ret = usb_set_interface(chip->dev, BF_IFACE, alt);
+	int ret;
 
+	WRITE_ONCE(chip->meter.clock_changed, true);
+	ret = usb_set_interface(chip->dev, BF_IFACE, alt);
 	chip->alt_stale = ret < 0;
 	return ret;
 }
@@ -1788,6 +1792,7 @@ static void babyface_private_free(struct snd_card *card)
 	bf_free_urbs(chip);
 	scoped_guard(mutex, &bf_slots_mutex)
 		__clear_bit(chip->slot, bf_slots);
+	kfree(chip->meter.block);
 	usb_put_dev(chip->dev);
 }
 
@@ -1950,6 +1955,7 @@ static int babyface_probe(struct usb_interface *intf,
 	memset(chip->panel_sel, -1, sizeof(chip->panel_sel));
 	chip->panel_poll_ms = clamp(panel_poll_ms, 10, 1000);
 	mutex_init(&chip->mutex);
+	mutex_init(&chip->meter.mutex);
 	spin_lock_init(&chip->lock);
 	bf_urb_err_clear(chip);
 	INIT_WORK(&chip->stream_work, babyface_stream_work);
@@ -2191,6 +2197,12 @@ static int babyface_probe(struct usb_interface *intf,
 	if (err < 0)
 		dev_warn(&intf->dev, "EQ reset failed: %d\n", err);
 
+	err = babyface_create_meters(chip);
+	if (err < 0) {
+		dev_err(&intf->dev, "meter control creation failed: %d\n", err);
+		goto error;
+	}
+
 	bf_midi_create(chip);
 
 	err = snd_card_register(chip->card);
@@ -2248,6 +2260,9 @@ static void babyface_disconnect(struct usb_interface *intf)
 		if (chip->streaming)
 			babyface_stream_kill(chip);
 	}
+	/* A meter read in progress has not seen ->shutdown: let it finish. */
+	mutex_lock(&chip->meter.mutex);
+	mutex_unlock(&chip->meter.mutex);
 	cancel_work_sync(&chip->stream_work);
 	babyface_panel_stop(chip);
 	/* Wake apps blocked in read/write: the card is going away. */
