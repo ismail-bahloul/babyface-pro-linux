@@ -22,7 +22,7 @@ optdepends=(
     'linux-headers: build against the stock kernel'
 )
 source=("${url}/archive/v${pkgver}/babyface-pro-linux-${pkgver}.tar.gz")
-sha256sums=('4163eeb5fa9e75b6df68ee4cdbdb22f9f72193e4a7ba1fe378e64b6a104a4b41')
+sha256sums=('df5b7cd86dbc3d4dbe85f3b102d3a5ff0743de91a39279361f07898c3fe02ec4')
 
 package() {
     cd "${srcdir}/babyface-pro-linux-${pkgver}"
