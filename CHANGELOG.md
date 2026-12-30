@@ -1,12 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.2.19 (2026-12-30)
 
 ### Added
 - Level meters as ALSA controls, `Level Meter Peak` and `Level Meter RMS` on
   the PCM interface: 12 inputs, 14 playback channels, 12 outputs and the FX
   send. The unit measures them itself, with or without a stream, and several
-  programs can read them at once, without access to the USB device.
+  programs can read them at once, without access to the USB device (by davfre,
+  #130). TuxMix 0.5.5 uses them.
 
 ## 0.2.18 (2026-12-30)
 
