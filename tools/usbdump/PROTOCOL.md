@@ -38,6 +38,17 @@ Registers 0x11/0x1C/0x1E/0x1F did not change during the tests (sample
 rate unchanged). To correlate with more tests (sample rate changes, sync,
 etc.).
 
+**Read with wValue = wIndex = 0 only: any other wIndex is a write**
+(measured on a Pro FS, 2026-12-30). An IN transfer on 0x10, 0x11 or 0x17
+goes through the same mask as an OUT one: it clears the bits set in wIndex
+and puts wValue there. A sweep of wIndex over 0x10 took the settings word
+(`21 48 00 00`) down to zero, and the rate family of 0x11 with it; a replug
+brought both back. It also explains the wIdx=0x003F reads of 0x17 below.
+
+Every other request number, 0x00 to 0xFF (0x18 and 0x19 not tried), answers
+with the 0x11 word: 0x10 (the settings word, which TotalMix never reads),
+0x11, 0x17, 0x1C, 0x1E and 0x1F are all there is to read.
+
 ## Writes (TotalMix actions)
 
 All in `dir=OUT bReq=<code> wValue=<value> wIndex=<register> wLen=0`
@@ -1517,7 +1528,10 @@ BF_REG_MASTER_8 0x0006/7, BF_REG_MASTER_16 0x03e2/3):
     has Main Out = PH 3/4.
   - The 0x17 wVal=0x2000 wIdx=0x2000 flag is sent only when Main Out
     is PH 3/4; with Main Out = AN 1/2, DIM on and off both write
-    wVal=0x0000.
+    wVal=0x0000.  The unit takes it either way: with Main Out = AN 1/2,
+    setting the flag makes the 0x17 readback show DIM (byte 1, 0x20) and
+    clearing it takes it away (Pro FS, 2026-12-30).  The Linux driver sets
+    it whatever the Main Out is.
   - Moving the Main fader while DIM is on writes the new level as it
     is (TotalMix shows the dimmed level on the fader), and DIM off
     goes back to the level from before DIM, dropping the change.  The
@@ -2413,8 +2427,13 @@ status stream carries the same panel state as the 0x17 control read:
   constant (0x47 in the test) — byte3 flashed 0x50 per press but the
   state is NOT in the 0x17 readback. The host-side counter stays (the
   L/R/both/none cycle with None = no target is hardware-verified by
-  the user). The ep 0x82 status-stream encoding (if any) is still
-  unverified — it only flows while streaming.
+  the user). ~~The ep 0x82 status-stream encoding (if any) is still
+  unverified.~~ **Settled 2026-12-30 (Pro FS): the unit does not say it.**
+  Ten SELECT presses with the six readable registers logged: nothing moves
+  but the 0x50 flash of 0x17. In cap_panel.pcap no bit of the 480-byte
+  meter blocks (ep 0x85) follows the two presses either, and its 9-byte ep
+  0x82 packets, as those of cap_buttons2, come from a USB mouse (device 2
+  on that bus). A host has to follow the presses, and ask for the start.
 - MIX engaged: `8F 8D 03 44` (byte0/1 gain 0x80 bits, byte2 = 0x03
   fader counter) + ack `0x17 0x8c80 0x8c80`; the wheel in MIX writes
   the standard-map crosspoints only (0x12 0x0002→0x0003→0x0005→
