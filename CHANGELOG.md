@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.18 (2026-12-30)
 
 ### Fixed
 - The DIM LEDs of the unit also light with the Main Out on another output than
